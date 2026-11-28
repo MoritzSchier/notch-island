@@ -587,9 +587,15 @@ final class IslandModel: ObservableObject {
     /// Zuletzt benutzter Tab – wird beim normalen Öffnen wieder geöffnet (Claude ausgenommen).
     private var lastTab: IslandTab?
 
-    /// Normales Öffnen: immer der zuletzt geöffnete Tab. Claude öffnet nur über die Ampel-Punkte (hoverTab),
-    /// war Claude zuletzt offen, geht es auf Start.
+    /// Normales Öffnen: Claude, wenn es gerade Haupt-Tab ist; sonst der zuletzt geöffnete Tab
+    /// (war das Claude, geht es auf Start).
     private func defaultTab() -> IslandTab {
+        // „Claude als Haupt-Tab“: bei großen Aufgaben (bzw. immer) und wenn eine Claude-Code-Sitzung auf dich wartet
+        let claude = ClaudeService.shared
+        if isVisible(.claude), claude.primaryMode != .off {
+            let waiting = SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .blocked }
+            if claude.isPrimary || waiting { return .claude }
+        }
         if let t = lastTab { return t == .claude ? .home : t }
         if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"), t != .claude { return t }
         return activities.first == .timer ? .timer : .home

@@ -113,10 +113,8 @@ final class MediaController: ObservableObject {
             if chosen == nil, let prev, let same = cands.first(where: { $0.source == prev.source }) { chosen = same }
             if chosen == nil {
                 let known: Set<String> = [Const.spotify, Const.music, Const.chrome, Const.bundleID]
-                let allowedApple: Set<String> = ["com.apple.Safari", "com.apple.QuickTimePlayerX", "com.apple.TV", "com.apple.podcasts", "com.apple.iBooksX"]
                 if let other = audio.sorted().first(where: { b in
-                    !known.contains(b) && !CallMonitor.isCallApp(b) && (!b.hasPrefix("com.apple.") || allowedApple.contains(b))
-                        && NSWorkspace.shared.urlForApplication(withBundleIdentifier: b) != nil
+                    !known.contains(b) && !CallMonitor.isCallApp(b) && Self.isMediaApp(b)
                 }) {
                     chosen = NowPlaying(source: .other, appBundleID: other, title: AppInfo.name(other),
                                         artist: tr("Audio-Wiedergabe"), isPlaying: true, artworkKey: "app:" + other)
@@ -129,6 +127,34 @@ final class MediaController: ObservableObject {
                 self.apply(chosen)
             }
         }
+    }
+
+    /// Nur echte Medien-Apps gelten als „spielt gerade etwas“.
+    /// Viele Apps halten einen stummen Audio-Ausgang offen (z. B. nachdem sie einmal einen Ton gespielt haben) –
+    /// CoreAudio meldet sie dann dauerhaft als „spielt“, obwohl nichts zu hören ist.
+    static let mediaApps: Set<String> = [
+        "com.apple.Safari", "com.apple.QuickTimePlayerX", "com.apple.TV", "com.apple.podcasts", "com.apple.iBooksX",
+        "org.mozilla.firefox", "company.thebrowser.Browser", "com.microsoft.edgemac", "com.brave.Browser",
+        "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "app.zen-browser.zen", "org.chromium.Chromium",
+        "org.videolan.vlc", "com.colliderli.iina", "io.mpv", "com.firecore.infuse", "tv.plex.desktop", "tv.plex.plexamp",
+        "com.deezer.deezer-desktop", "com.tidal.desktop", "com.amazon.music", "com.audible.mac", "com.soundcloud.desktop",
+        "com.netflix.Netflix", "com.disney.disneyplus", "com.vox.vox", "com.coppertino.Vox", "com.overcast.Overcast",
+        "au.com.shiftyjelly.PocketCasts", "com.pocketcasts.mac", "com.apple.garageband10", "com.apple.logic10",
+        "com.ableton.live", "com.apple.FinalCut", "com.apple.iMovieApp", "com.blackmagic-design.DaVinciResolve",
+    ]
+    private static var categoryCache: [String: Bool] = [:]
+
+    static func isMediaApp(_ b: String) -> Bool {
+        if mediaApps.contains(b) { return true }
+        if let c = categoryCache[b] { return c }
+        // Apps, die sich selbst als Musik-/Video-/Unterhaltungs-App ausweisen
+        var ok = false
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: b),
+           let cat = Bundle(url: url)?.object(forInfoDictionaryKey: "LSApplicationCategoryType") as? String {
+            ok = ["public.app-category.music", "public.app-category.video", "public.app-category.entertainment"].contains(cat)
+        }
+        categoryCache[b] = ok
+        return ok
     }
 
     private func apply(_ np: NowPlaying?) {

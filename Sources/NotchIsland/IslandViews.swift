@@ -196,7 +196,7 @@ struct CompactTrailing: View {
                 SessionDots()
             case .meeting:
                 TimelineView(.periodic(from: .now, by: 15)) { ctx in
-                    Text(cal.soon.map { CalendarService.shortCountdown(to: $0.startDate, now: ctx.date) } ?? "")
+                    Text(cal.soon.map { CalendarService.shortCountdown(to: $0.start, now: ctx.date) } ?? "")
                         .foregroundStyle(.red)
                 }
             case .download:

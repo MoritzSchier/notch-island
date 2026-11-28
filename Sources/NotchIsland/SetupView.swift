@@ -30,6 +30,7 @@ struct SetupView: View {
     @AppStorage(Prefs.simulateNotch) private var simulateNotch = false
     @AppStorage(Prefs.hoverToOpen) private var hoverToOpen = true
     @AppStorage(Loc.key) private var language = "system"
+    @AppStorage(Prefs.calendarSource) private var calendarSource = "calendar"
     @State private var didInit = false
     @State private var ax = AXIsProcessTrusted()
     @State private var fullDisk = NotificationDBMonitor.path != nil
@@ -207,9 +208,21 @@ struct SetupView: View {
 
         case .calendar:
             header("calendar", tr("Kalender & Erinnerungen"), tr("Für „Als Nächstes“: dein nächster Termin und fällige Erinnerungen."))
-            permissionRow(tr("Kalender"), "calendar", calendar) { CalendarService.shared.requestAccess() }
-            permissionRow(tr("Erinnerungen"), "checklist", reminders) { RemindersService.shared.requestAccess() }
-            note(tr("macOS fragt einmal nach – einfach „Erlauben“ bzw. „Vollzugriff erlauben“ wählen."))
+            if SemesterPlaner.isInstalled {
+                Picker(tr("Termine & Fristen aus"), selection: $calendarSource) {
+                    Text(tr("Apple Kalender & Erinnerungen")).tag("calendar")
+                    Text(tr("Semester-Planer")).tag("semesterplaner")
+                }
+                .pickerStyle(.segmented)
+                note(tr("Du hast den Semester-Planer installiert. Mit ihm zeigt die Insel deine Vorlesungen, Prüfungen und Fristen direkt von dort – das geht auch später in den Einstellungen."))
+            }
+            if calendarSource != "semesterplaner" || !SemesterPlaner.isInstalled {
+                permissionRow(tr("Kalender"), "calendar", calendar) { CalendarService.shared.requestAccess() }
+                permissionRow(tr("Erinnerungen"), "checklist", reminders) { RemindersService.shared.requestAccess() }
+                note(tr("macOS fragt einmal nach – einfach „Erlauben“ bzw. „Vollzugriff erlauben“ wählen."))
+            } else {
+                note(tr("Keine Freigabe nötig – die Insel liest die Daten des Semester-Planers direkt."))
+            }
 
         case .media:
             header("music.note", tr("Musik & Videos"), tr("Damit die Insel zeigt, was läuft – und du es steuern kannst."))

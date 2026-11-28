@@ -121,8 +121,12 @@ enum DevBridge {
             cal.refresh()
             let sources = cal.store.calendars(for: .event).map { "\($0.source.title)/\($0.title)" }
             log("Kalender (\(sources.count)): " + sources.joined(separator: " | "))
+            log("Quelle: \(cal.source.rawValue) · Semester-Planer installiert: \(SemesterPlaner.isInstalled)")
             for e in cal.events.prefix(8) {
-                log("Termin: \(e.startDate!) \(e.title ?? "?") · \(e.calendar.source.title)/\(e.calendar.title)")
+                log("Termin: \(e.start) \(e.title) · \(e.tag ?? "-")")
+            }
+            for t in cal.tasks.prefix(5) {
+                log("Aufgabe: \(t.due) \(t.title) · \(t.tag ?? "-")")
             }
         case "state":
             log("presentation=\(model.presentation) activities=\(model.activities) media=\(String(describing: MediaController.shared.now)) inputs=\(AudioProcessMonitor.shared.inputApps) outputs=\(AudioProcessMonitor.shared.outputApps) claude=\(String(describing: ClaudeService.shared.current)) badges=\(DockBadgeMonitor.shared.badges.count) cal=\(CalendarService.shared.authorized)")
@@ -249,6 +253,8 @@ enum DevBridge {
                 }
             }
         case "notedb": log("DB:\n" + NotificationDBMonitor.debugDescription())
+        case "calsrc": if parts.count > 1 { UserDefaults.standard.set(parts[1], forKey: Prefs.calendarSource) }
+        case "audiodump": log("Audio-Ausgabe: \(AudioProcessMonitor.shared.outputApps.sorted()) · Medien-App: \(AudioProcessMonitor.shared.outputApps.sorted().map { "\($0)=\(MediaController.isMediaApp($0))" })")
         case "maildb": log("Mail-DB (aktiv \(MailMonitor.shared.active)):\n" + MailMonitor.debugDescription())
         case "testnotify":
             // Test-Mitteilung über osascript (erscheint als „Skripteditor“)

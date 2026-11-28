@@ -231,43 +231,53 @@ struct MiniMediaCard: View {
     }
 }
 
-/// "Als Nächstes": nächster Termin + nächste fällige Erinnerung.
+/// "Als Nächstes": nächster Termin + nächste fällige Erinnerung (bzw. Frist aus dem Semester-Planer).
 struct UpNextCard: View {
     @ObservedObject var cal = CalendarService.shared
     @ObservedObject var sem = RemindersService.shared
 
+    private var planner: Bool { cal.source == .semesterplaner }
+
     var body: some View {
         Card(padding: 9) {
             VStack(alignment: .leading, spacing: 6) {
-                if !cal.authorized && sem.upcoming.isEmpty {
+                if !cal.ready && sem.upcoming.isEmpty {
                     HStack {
-                        Label("Kalender", systemImage: "calendar").font(.system(size: 12, weight: .semibold))
+                        Label(tr("Kalender"), systemImage: "calendar").font(.system(size: 12, weight: .semibold))
                         Spacer()
                         PillButton(title: tr("Erlauben"), tint: .red.opacity(0.85)) { cal.requestAccess() }
                     }
                 }
-                if !sem.authorized && Prefs.on(Prefs.showReminders) && cal.next == nil {
+                if !planner && !sem.authorized && Prefs.on(Prefs.showReminders) && cal.next == nil {
                     HStack {
-                        Label("Erinnerungen", systemImage: "checklist").font(.system(size: 12, weight: .semibold))
+                        Label(tr("Erinnerungen"), systemImage: "checklist").font(.system(size: 12, weight: .semibold))
                         Spacer()
                         PillButton(title: tr("Erlauben"), tint: .blue.opacity(0.85)) { sem.requestAccess() }
                     }
                 }
                 if let e = cal.next {
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                        row(color: Color(nsColor: e.calendar?.color ?? .systemRed), symbol: nil,
-                            title: e.title ?? tr("Termin"), subtitle: CalendarService.describe(e, now: ctx.date),
-                            join: CalendarService.joinURL(e))
+                        row(color: Color(nsColor: e.color), symbol: e.symbol,
+                            title: e.title, subtitle: CalendarService.describe(e, now: ctx.date),
+                            join: e.joinURL)
                     }
                     .onTapGesture { CalendarService.openCalendarApp() }
                 }
-                if let d = sem.upcoming.first {
+                if planner {
+                    if let t = cal.nextTask, Prefs.on(Prefs.showReminders) {
+                        TimelineView(.periodic(from: .now, by: 60)) { ctx in
+                            row(color: t.due < ctx.date ? .red : Color(nsColor: t.color), symbol: t.symbol,
+                                title: t.title, subtitle: CalendarService.describe(t, now: ctx.date), join: nil)
+                        }
+                        .onTapGesture { SemesterPlaner.open() }
+                    }
+                } else if let d = sem.upcoming.first {
                     row(color: d.color, symbol: d.flagged ? "flag.fill" : "checklist",
                         title: d.title, subtitle: [d.list, RemindersService.relative(d.due)].compactMap { $0 }.joined(separator: " · "),
                         join: nil)
                         .onTapGesture { AppInfo.activate(RemindersService.appBundle) }
                 }
-                if cal.next == nil && sem.upcoming.isEmpty && cal.authorized {
+                if cal.next == nil && (planner ? cal.nextTask == nil : sem.upcoming.isEmpty) && cal.ready {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.seal.fill").font(.system(size: 16)).foregroundStyle(.green)
                         Text(tr("Nichts Anstehendes")).font(.system(size: 12, weight: .semibold))
@@ -413,28 +423,28 @@ struct NextEventCard: View {
 
     var body: some View {
         Card {
-            if !cal.authorized {
+            if !cal.ready {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Kalender", systemImage: "calendar").font(.system(size: 12, weight: .semibold))
+                    Label(tr("Kalender"), systemImage: "calendar").font(.system(size: 12, weight: .semibold))
                     PillButton(title: tr("Zugriff erlauben"), tint: .red.opacity(0.85)) { cal.requestAccess() }
                 }
             } else if let e = cal.next {
                 HStack(alignment: .top, spacing: 9) {
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(Color(nsColor: e.calendar?.color ?? .systemRed))
+                        .fill(Color(nsColor: e.color))
                         .frame(width: 3.5)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(e.title ?? tr("Termin")).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                        Text(e.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
                             Text(CalendarService.describe(e, now: ctx.date))
                                 .font(.system(size: 11)).foregroundStyle(Color.dim).lineLimit(1)
                         }
-                        if let loc = e.location, !loc.isEmpty {
+                        if let loc = e.location ?? e.tag, !loc.isEmpty {
                             Text(loc).font(.system(size: 10.5)).foregroundStyle(Color.white.opacity(0.4)).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
-                    if let url = CalendarService.joinURL(e) {
+                    if let url = e.joinURL {
                         CircleButton(symbol: "video.fill", tint: .green, size: 28) { NSWorkspace.shared.open(url) }
                             .help(tr("Beitreten"))
                     }

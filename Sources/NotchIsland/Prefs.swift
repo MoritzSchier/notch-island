@@ -39,6 +39,8 @@ enum Prefs {
     static let screenMode = "screenMode"
     /// Auf Bildschirmen ohne Notch dauerhaft eine schwarze Notch zeigen
     static let simulateNotch = "simulateNotch"
+    /// Quelle für „Als Nächstes“: "calendar" (Apple Kalender, Standard) oder "semesterplaner" (falls installiert)
+    static let calendarSource = "calendarSource"
 
     static func registerDefaults() {
         Opt.register()
@@ -46,7 +48,7 @@ enum Prefs {
             hoverToOpen: true, haptics: true, showMedia: true, showVolumeHUD: true, showBrightnessHUD: true,
             showBattery: true, showBluetooth: true, showCalendar: true, showSessions: true, detectCalls: true, detectClaude: true,
             showDownloads: true, showBadges: true, clipboardHistory: true, downloadsToShelf: false, showPrivacy: true,
-            defaultTab: "auto", claudePrimary: "auto", showReminders: true, showBanners: true, screenMode: "mouse", simulateNotch: false,
+            defaultTab: "auto", claudePrimary: "auto", showReminders: true, showBanners: true, screenMode: "mouse", simulateNotch: false, calendarSource: "calendar",
         ])
     }
 

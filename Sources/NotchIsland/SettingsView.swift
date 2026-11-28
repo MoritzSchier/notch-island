@@ -23,6 +23,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.defaultTab) private var defaultTab = "auto"
     @AppStorage(Prefs.claudePrimary) private var claudePrimary = "auto"
     @AppStorage(Prefs.showReminders) private var showReminders = true
+    @AppStorage(Prefs.calendarSource) private var calendarSource = "calendar"
     @AppStorage(Prefs.showBanners) private var showBanners = true
     @AppStorage(Prefs.screenMode) private var screenMode = "mouse"
     @AppStorage(Prefs.simulateNotch) private var simulateNotch = false
@@ -160,7 +161,16 @@ struct SettingsView: View {
                 Toggle(tr("Claude: Fortschritt & „Antwort bereit“"), isOn: $detectClaude)
                 Toggle(tr("Claude Code: Ampel pro Session"), isOn: $showSessions)
                 Toggle(tr("Nächster Termin (15 Min vorher)"), isOn: $showCalendar)
-                Toggle(tr("Fällige Erinnerungen (Apple Erinnerungen)"), isOn: $showReminders)
+                Toggle(calendarSource == "semesterplaner" && SemesterPlaner.isInstalled
+                       ? tr("Fällige Fristen & Todos (Semester-Planer)") : tr("Fällige Erinnerungen (Apple Erinnerungen)"), isOn: $showReminders)
+                if SemesterPlaner.isInstalled {
+                    Picker(tr("Termine & Fristen aus"), selection: $calendarSource) {
+                        Text(tr("Apple Kalender & Erinnerungen")).tag("calendar")
+                        Text(tr("Semester-Planer")).tag("semesterplaner")
+                    }
+                    Text(tr("Der Semester-Planer ist installiert. Wählst du ihn, zeigt „Als Nächstes“ seine Vorlesungen, Prüfungen, Termine und Fristen – keine Kalender-Freigabe nötig."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle(tr("Downloads"), isOn: $showDownloads)
                 Toggle(tr("Mikrofon- & Kamera-Anzeige"), isOn: $showPrivacy)
                 Toggle(tr("Laden, Akku schwach"), isOn: $showBattery)

@@ -313,22 +313,74 @@ final class CalendarService: ObservableObject {
     static let shared = CalendarService()
     let store = EKEventStore()
     @Published private(set) var authorized = false
-    @Published private(set) var events: [EKEvent] = []
+    /// Termine der nächsten 36 Stunden – aus den Apple-Kalendern oder (optional) aus dem Semester-Planer
+    @Published private(set) var events: [AgendaEvent] = []
+    /// Offene Fristen/Todos aus dem Semester-Planer (nur wenn er als Quelle gewählt ist)
+    @Published private(set) var tasks: [AgendaTask] = []
     private var timer: Timer?
+    private var plannerStamp: Date?
+
+    /// Ein Termin, egal woher
+    struct AgendaEvent: Identifiable, Equatable {
+        let id: String
+        var title: String
+        var start: Date
+        var end: Date
+        var color: NSColor
+        var location: String?
+        var joinURL: URL?
+        var tag: String?
+        var symbol: String?
+    }
+
+    /// Eine fällige Aufgabe/Frist (Semester-Planer)
+    struct AgendaTask: Identifiable, Equatable {
+        let id: String
+        var title: String
+        var due: Date
+        var allDay: Bool
+        var color: NSColor
+        var symbol: String
+        var tag: String?
+    }
+
+    enum Source: String { case calendar, semesterplaner }
+
+    /// Gewählte Quelle – der Semester-Planer nur, wenn er auch installiert ist (sonst immer Kalender)
+    var source: Source {
+        let s = Source(rawValue: UserDefaults.standard.string(forKey: Prefs.calendarSource) ?? "") ?? .calendar
+        return s == .semesterplaner && SemesterPlaner.isInstalled ? .semesterplaner : .calendar
+    }
+
+    /// Kann „Als Nächstes“ Termine zeigen? (Kalender: Freigabe nötig, Semester-Planer: nicht)
+    var ready: Bool { source == .semesterplaner || authorized }
 
     func start() {
-        guard Prefs.on(Prefs.showCalendar) else { return }
-        let status = EKEventStore.authorizationStatus(for: .event)
-        if status == .fullAccess {
-            authorized = true
-            refresh()
-        } else if status == .notDetermined {
-            requestAccess()
-        }
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
             self?.refresh()
         }
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let src = self.source.rawValue
+            if src != self.lastSource { self.lastSource = src; self.plannerStamp = nil; self.activateSource() }
+        }
+        lastSource = source.rawValue
+        activateSource()
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
+    }
+    private var lastSource = ""
+
+    private func activateSource() {
+        guard Prefs.on(Prefs.showCalendar) else { return }
+        if source == .calendar {
+            let status = EKEventStore.authorizationStatus(for: .event)
+            if status == .fullAccess {
+                authorized = true
+            } else if status == .notDetermined && UserDefaults.standard.bool(forKey: "setupDone") {
+                requestAccess()
+            }
+        }
+        refresh()
     }
 
     func requestAccess() {
@@ -344,20 +396,56 @@ final class CalendarService: ObservableObject {
     }
 
     func refresh() {
-        guard authorized else { return }
         let now = Date()
+        guard Prefs.on(Prefs.showCalendar) || Prefs.on(Prefs.showReminders) else {
+            if !events.isEmpty { events = [] }
+            if !tasks.isEmpty { tasks = [] }
+            return
+        }
+        if source == .semesterplaner {
+            // Nur neu einlesen, wenn sich die Datei geändert hat – sonst nur Vergangenes aussortieren
+            let stamp = [SemesterPlaner.dataFile, SemesterPlaner.externalFile]
+                .compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate]) as? Date }.max()
+            if stamp != plannerStamp || stamp == nil {
+                plannerStamp = stamp
+                DispatchQueue.global(qos: .utility).async {
+                    let r = SemesterPlaner.load(now: now)
+                    DispatchQueue.main.async {
+                        guard self.source == .semesterplaner else { return }
+                        if r.events != self.events { self.events = r.events }
+                        if r.tasks != self.tasks { self.tasks = r.tasks }
+                    }
+                }
+            } else {
+                let ev = events.filter { $0.end > now }
+                if ev != events { events = ev }
+            }
+            return
+        }
+        if !tasks.isEmpty { tasks = [] }
+        guard authorized, Prefs.on(Prefs.showCalendar) else { if !events.isEmpty { events = [] }; return }
         let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-6 * 3600), end: now.addingTimeInterval(36 * 3600), calendars: nil)
         let list = store.events(matching: pred)
             .filter { !$0.isAllDay && $0.endDate > now && $0.status != .canceled }
             .sorted { $0.startDate < $1.startDate }
-        events = list
+            .map { e in
+                AgendaEvent(id: e.eventIdentifier ?? UUID().uuidString, title: e.title ?? tr("Termin"),
+                            start: e.startDate, end: e.endDate, color: e.calendar?.color ?? .systemRed,
+                            location: (e.location?.isEmpty == false) ? e.location : nil,
+                            joinURL: Self.findJoinURL(in: [e.url?.absoluteString, e.location, e.notes].compactMap { $0 }),
+                            tag: e.calendar?.title, symbol: nil)
+            }
+        if list != events { events = list }
     }
 
-    var next: EKEvent? { events.first }
+    var next: AgendaEvent? { events.first }
 
-    var soon: EKEvent? {
+    /// Nächste offene Aufgabe aus dem Semester-Planer (überfällige zuerst)
+    var nextTask: AgendaTask? { tasks.first }
+
+    var soon: AgendaEvent? {
         guard let e = next else { return nil }
-        let dt = e.startDate.timeIntervalSinceNow
+        let dt = e.start.timeIntervalSinceNow
         return (dt < 15 * 60 && dt > -5 * 60) ? e : nil
     }
 
@@ -367,24 +455,54 @@ final class CalendarService: ObservableObject {
         return tr("in \(m) Min")
     }
 
-    static func describe(_ e: EKEvent, now: Date) -> String {
+    static func describe(_ e: AgendaEvent, now: Date) -> String {
         let tf = DateFormatter()
         tf.locale = Loc.locale
         tf.dateFormat = "HH:mm"
-        let start = tf.string(from: e.startDate), end = tf.string(from: e.endDate)
-        if e.startDate <= now { return tr("Läuft · bis \(end)") }
+        let start = tf.string(from: e.start), end = tf.string(from: e.end)
+        if e.start <= now { return tr("Läuft · bis \(end)") }
         let cal = Calendar.current
-        let day = cal.isDateInToday(e.startDate) ? tr("Heute") : (cal.isDateInTomorrow(e.startDate) ? tr("Morgen") : "")
-        let mins = Int(e.startDate.timeIntervalSince(now) / 60)
+        var day = cal.isDateInToday(e.start) ? tr("Heute") : (cal.isDateInTomorrow(e.start) ? tr("Morgen") : "")
+        if day.isEmpty {
+            let df = DateFormatter()
+            df.locale = Loc.locale
+            df.setLocalizedDateFormatFromTemplate("EEE")
+            day = df.string(from: e.start)
+        }
+        let mins = Int(e.start.timeIntervalSince(now) / 60)
         let rel = mins < 60 ? tr(" · in \(Swift.max(1, mins)) Min") : ""
         return "\(day) \(start)–\(end)\(rel)".trimmingCharacters(in: .whitespaces)
     }
 
-    /// Klick auf einen Termin: Notion Calendar, falls installiert, sonst Apple Kalender.
-    /// (Die Termine selbst kommen immer aus den macOS-Kalendern, z. B. Google-Konten unter Internetaccounts.)
+    static func describe(_ t: AgendaTask, now: Date) -> String {
+        let cal = Calendar.current
+        let tf = DateFormatter()
+        tf.locale = Loc.locale
+        tf.dateFormat = "HH:mm"
+        var when: String
+        if t.due < now && !(t.allDay && cal.isDateInToday(t.due)) {
+            when = tr("Überfällig")
+        } else if cal.isDateInToday(t.due) {
+            when = t.allDay ? tr("Heute") : tr("Heute") + " " + tf.string(from: t.due)
+        } else if cal.isDateInTomorrow(t.due) {
+            when = t.allDay ? tr("Morgen") : tr("Morgen") + " " + tf.string(from: t.due)
+        } else {
+            let df = DateFormatter()
+            df.locale = Loc.locale
+            df.setLocalizedDateFormatFromTemplate("EEE d. MMM")
+            when = df.string(from: t.due)
+        }
+        return [t.tag, when].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Klick auf einen Termin: Semester-Planer (wenn gewählt), sonst Notion Calendar, falls installiert, sonst Apple Kalender.
     static let notionCalendarBundle = "com.cron.electron"
 
     static func openCalendarApp() {
+        if shared.source == .semesterplaner, SemesterPlaner.appURL != nil {
+            SemesterPlaner.open()
+            return
+        }
         let id = notionCalendarBundle
         if !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
             || NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil {
@@ -394,9 +512,10 @@ final class CalendarService: ObservableObject {
         }
     }
 
-    static func joinURL(_ e: EKEvent) -> URL? {
+    static func joinURL(_ e: AgendaEvent) -> URL? { e.joinURL }
+
+    static func findJoinURL(in texts: [String]) -> URL? {
         let hosts = ["zoom.us", "meet.google.com", "teams.microsoft.com", "teams.live.com", "webex.com", "facetime.apple.com", "whereby.com", "discord.gg"]
-        let texts = [e.url?.absoluteString, e.location, e.notes].compactMap { $0 }
         guard let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
         for t in texts {
             for m in det.matches(in: t, range: NSRange(t.startIndex..., in: t)) {
