@@ -50,6 +50,7 @@ final class NotchWindowController: NSObject {
         host.layer?.backgroundColor = .clear
         panel.contentView = host
         model.hostView = host
+        model.installSwipeMonitor()
 
         updateGeometry()
         panel.orderFrontRegardless()

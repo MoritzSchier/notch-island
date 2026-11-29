@@ -106,35 +106,41 @@ enum SemesterPlaner {
 
     struct Result {
         var events: [CalendarService.AgendaEvent] = []
+        var agenda: [CalendarService.AgendaEvent] = []
         var tasks: [CalendarService.AgendaTask] = []
         var ok = false
     }
 
-    /// Termine der nächsten 36 Stunden (wie beim Kalender) und offene Fristen/Todos der nächsten 7 Tage
+    /// Agenda der nächsten 7 Tage (auch ganztägig), daraus die Termine der nächsten 36 Stunden (wie beim Kalender),
+    /// und offene Fristen/Todos der nächsten 7 Tage
     static func load(now: Date = Date()) -> Result {
         guard let raw = try? Data(contentsOf: dataFile), let data = try? decoder().decode(Data_.self, from: raw) else { return Result() }
         var res = Result(ok: true)
         let courses = Dictionary((data.courses ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let horizon = now.addingTimeInterval(36 * 3600)
+        let week = now.addingTimeInterval(7 * 86400)
+        let today = Calendar.current.startOfDay(for: now)
 
         for it in data.items ?? [] where it.status != "done" && it.tentative != true {
             let c = it.courseID.flatMap { courses[$0] }
             let hex = it.kind == "birthday" ? "#E84393" : (c?.colorHex ?? areaHex(it.area))
             let tag = (c?.short?.isEmpty == false ? c?.short : nil) ?? c?.name
             switch it.kind {
-            case "exam", "event", "lecture":
-                guard it.allDay != true, it.spanEnd == nil else { continue }
-                let end = it.end ?? it.due.addingTimeInterval(3600)
-                guard end > now, it.due < horizon else { continue }
+            case "exam", "event", "lecture", "birthday":
+                guard it.spanEnd == nil else { continue }
+                let allDay = it.allDay == true || it.kind == "birthday"
+                let end = it.end ?? it.due.addingTimeInterval(allDay ? 86400 : 3600)
+                guard (allDay ? end > today : end > now), it.due < week else { continue }
                 let texts = [it.location, it.notes] + (it.links ?? []).map { Optional($0) }
-                res.events.append(.init(id: "sp:" + it.id, title: it.title, start: it.due, end: end,
+                res.agenda.append(.init(id: "sp:" + it.id, title: it.title, start: it.due, end: end,
                                         color: NSColor(hex: hex) ?? .systemBlue,
                                         location: (it.location?.isEmpty == false) ? it.location : nil,
                                         joinURL: CalendarService.findJoinURL(in: texts.compactMap { $0 }),
-                                        tag: tag, symbol: it.kind == "exam" ? "graduationcap.fill" : (it.kind == "lecture" ? "book" : nil)))
+                                        tag: tag,
+                                        symbol: ["exam": "graduationcap.fill", "lecture": "book", "birthday": "gift"][it.kind],
+                                        allDay: allDay))
             case "deadline", "todo":
                 // die nächsten 7 Tage; Überfälliges nur, wenn es höchstens 2 Tage her ist (alte Reste nicht ewig zeigen)
-                guard it.due < now.addingTimeInterval(7 * 86400), it.due > now.addingTimeInterval(-2 * 86400) else { continue }
+                guard it.due < week, it.due > now.addingTimeInterval(-2 * 86400) else { continue }
                 res.tasks.append(.init(id: "sp:" + it.id, title: it.title, due: it.due,
                                        allDay: it.allDay ?? (it.kind == "deadline"),
                                        color: NSColor(hex: hex) ?? .systemBlue,
@@ -147,18 +153,20 @@ enum SemesterPlaner {
 
         // Termine aus den Kalendern, die der Semester-Planer mit anzeigt
         if let rawExt = try? Data(contentsOf: externalFile), let ext = try? decoder().decode(External.self, from: rawExt) {
-            let known = Set(res.events.map { $0.title.lowercased() + "|\(Int($0.start.timeIntervalSince1970 / 60))" })
-            for e in ext.events ?? [] where !e.allDay && e.end > now && e.start < horizon {
+            let known = Set(res.agenda.map { $0.title.lowercased() + "|\(Int($0.start.timeIntervalSince1970 / 60))" })
+            for e in ext.events ?? [] where (e.allDay ? e.end > today : e.end > now) && e.start < week {
                 let key = e.title.lowercased() + "|\(Int(e.start.timeIntervalSince1970 / 60))"
                 guard !known.contains(key) else { continue }
-                res.events.append(.init(id: "spx:" + e.id, title: e.title, start: e.start, end: e.end,
+                res.agenda.append(.init(id: "spx:" + e.id, title: e.title, start: e.start, end: e.end,
                                         color: e.colorHex.flatMap { NSColor(hex: $0) } ?? .systemRed,
                                         location: (e.location?.isEmpty == false) ? e.location : nil,
                                         joinURL: CalendarService.findJoinURL(in: [e.location].compactMap { $0 }),
-                                        tag: e.calendarTitle, symbol: nil))
+                                        tag: e.calendarTitle, symbol: nil, allDay: e.allDay))
             }
         }
-        res.events.sort { $0.start < $1.start }
+        res.agenda.sort { ($0.start, $0.allDay ? 0 : 1) < ($1.start, $1.allDay ? 0 : 1) }
+        let horizon = now.addingTimeInterval(36 * 3600)
+        res.events = res.agenda.filter { !$0.allDay && $0.start < horizon }
         res.tasks.sort { $0.due < $1.due }
         return res
     }

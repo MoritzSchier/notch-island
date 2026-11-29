@@ -315,6 +315,8 @@ final class CalendarService: ObservableObject {
     @Published private(set) var authorized = false
     /// Termine der nächsten 36 Stunden – aus den Apple-Kalendern oder (optional) aus dem Semester-Planer
     @Published private(set) var events: [AgendaEvent] = []
+    /// Agenda der nächsten 7 Tage (auch ganztägig) für den Kalender-/Semester-Planer-Tab
+    @Published private(set) var agenda: [AgendaEvent] = []
     /// Offene Fristen/Todos aus dem Semester-Planer (nur wenn er als Quelle gewählt ist)
     @Published private(set) var tasks: [AgendaTask] = []
     private var timer: Timer?
@@ -331,6 +333,7 @@ final class CalendarService: ObservableObject {
         var joinURL: URL?
         var tag: String?
         var symbol: String?
+        var allDay = false
     }
 
     /// Eine fällige Aufgabe/Frist (Semester-Planer)
@@ -361,17 +364,28 @@ final class CalendarService: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            let src = self.source.rawValue
-            if src != self.lastSource { self.lastSource = src; self.plannerStamp = nil; self.activateSource() }
+            let src = self.source.rawValue + "|\(Self.wanted)"
+            if src != self.lastSource {
+                self.lastSource = src
+                self.plannerStamp = nil
+                self.objectWillChange.send()   // Tab-Titel/-Symbol hängen an der Quelle
+                IslandModel.shared.objectWillChange.send()
+                self.activateSource()
+            }
         }
-        lastSource = source.rawValue
+        lastSource = source.rawValue + "|\(Self.wanted)"
         activateSource()
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
     }
     private var lastSource = ""
 
+    /// Werden Termine überhaupt gebraucht? (Live-Aktivität, „Als Nächstes“ oder der Kalender-Tab)
+    static var wanted: Bool {
+        Prefs.on(Prefs.showCalendar) || Prefs.on(Prefs.showReminders) || IslandModel.shared.isVisible(.agenda)
+    }
+
     private func activateSource() {
-        guard Prefs.on(Prefs.showCalendar) else { return }
+        guard Self.wanted else { return }
         if source == .calendar {
             let status = EKEventStore.authorizationStatus(for: .event)
             if status == .fullAccess {
@@ -397,8 +411,9 @@ final class CalendarService: ObservableObject {
 
     func refresh() {
         let now = Date()
-        guard Prefs.on(Prefs.showCalendar) || Prefs.on(Prefs.showReminders) else {
+        guard Self.wanted else {
             if !events.isEmpty { events = [] }
+            if !agenda.isEmpty { agenda = [] }
             if !tasks.isEmpty { tasks = [] }
             return
         }
@@ -413,28 +428,40 @@ final class CalendarService: ObservableObject {
                     DispatchQueue.main.async {
                         guard self.source == .semesterplaner else { return }
                         if r.events != self.events { self.events = r.events }
+                        if r.agenda != self.agenda { self.agenda = r.agenda }
                         if r.tasks != self.tasks { self.tasks = r.tasks }
                     }
                 }
             } else {
                 let ev = events.filter { $0.end > now }
                 if ev != events { events = ev }
+                let ag = agenda.filter { $0.allDay ? $0.end > Calendar.current.startOfDay(for: now) : $0.end > now }
+                if ag != agenda { agenda = ag }
             }
             return
         }
         if !tasks.isEmpty { tasks = [] }
-        guard authorized, Prefs.on(Prefs.showCalendar) else { if !events.isEmpty { events = [] }; return }
-        let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-6 * 3600), end: now.addingTimeInterval(36 * 3600), calendars: nil)
-        let list = store.events(matching: pred)
-            .filter { !$0.isAllDay && $0.endDate > now && $0.status != .canceled }
-            .sorted { $0.startDate < $1.startDate }
+        guard authorized else {
+            if !events.isEmpty { events = [] }
+            if !agenda.isEmpty { agenda = [] }
+            return
+        }
+        let today = Calendar.current.startOfDay(for: now)
+        let pred = store.predicateForEvents(withStart: today, end: now.addingTimeInterval(7 * 86400), calendars: nil)
+        let all = store.events(matching: pred)
+            .filter { $0.status != .canceled && ($0.isAllDay ? $0.endDate > today : $0.endDate > now) }
+            .sorted { ($0.startDate, $0.isAllDay ? 0 : 1) < ($1.startDate, $1.isAllDay ? 0 : 1) }
             .map { e in
-                AgendaEvent(id: e.eventIdentifier ?? UUID().uuidString, title: e.title ?? tr("Termin"),
+                AgendaEvent(id: (e.eventIdentifier ?? UUID().uuidString) + "|\(e.startDate.timeIntervalSince1970)",
+                            title: e.title ?? tr("Termin"),
                             start: e.startDate, end: e.endDate, color: e.calendar?.color ?? .systemRed,
                             location: (e.location?.isEmpty == false) ? e.location : nil,
                             joinURL: Self.findJoinURL(in: [e.url?.absoluteString, e.location, e.notes].compactMap { $0 }),
-                            tag: e.calendar?.title, symbol: nil)
+                            tag: e.calendar?.title, symbol: nil, allDay: e.isAllDay)
             }
+        if all != agenda { agenda = all }
+        let horizon = now.addingTimeInterval(36 * 3600)
+        let list = Prefs.on(Prefs.showCalendar) ? all.filter { !$0.allDay && $0.start < horizon } : []
         if list != events { events = list }
     }
 

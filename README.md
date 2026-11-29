@@ -16,7 +16,7 @@ The app is available in English and German.
 - **Timers and stopwatch**, your **next event** with a join button, and due **reminders**. If you have the Semester-Planer app installed, you can pick it as the source instead – lectures, exams and deadlines come straight from there (optional, the calendar stays the default)
 - **Color picker**, **audio device switching**, **battery details**, a camera **mirror**, **clipboard history** and a quick note
 
-You can reorder and hide tabs, change what each tab shows, and turn on a permanent black notch for screens that don't have one.
+There's also a calendar tab with the next 7 days (or your Semester-Planer, if you picked it). You can reorder and hide tabs, switch between them by swiping left or right with two fingers on the trackpad, change what each tab shows, and turn on a permanent black notch for screens that don't have one.
 
 ## Install
 

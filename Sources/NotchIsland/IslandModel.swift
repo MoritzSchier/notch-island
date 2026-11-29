@@ -17,11 +17,12 @@ enum ActivityKind: String, Equatable, CaseIterable {
 }
 
 enum IslandTab: String, CaseIterable, Identifiable {
-    case home, shelf, mirror, timer, claude, web, colors, audio, widgets
+    case home, agenda, shelf, mirror, timer, claude, web, colors, audio, widgets
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .home: return "house.fill"
+        case .agenda: return CalendarService.shared.source == .semesterplaner ? "graduationcap.fill" : "calendar"
         case .shelf: return "tray.full.fill"
         case .timer: return "timer"
         case .claude: return "sparkle"
@@ -35,6 +36,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: return tr("Start")
+        case .agenda: return CalendarService.shared.source == .semesterplaner ? tr("Semester-Planer") : tr("Kalender")
         case .shelf: return tr("Ablage")
         case .timer: return tr("Timer")
         case .claude: return tr("Claude")
@@ -298,6 +300,7 @@ final class IslandModel: ObservableObject {
         case .audio: return CGSize(width: big, height: 206)
         case .mirror: return CGSize(width: big, height: 236)
         case .widgets: return CGSize(width: max(680, n.width + 460), height: 210)
+        case .agenda: return CGSize(width: max(680, n.width + 460), height: 236)
         }
     }
 
@@ -599,6 +602,65 @@ final class IslandModel: ObservableObject {
         if let t = lastTab { return t == .claude ? .home : t }
         if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"), t != .claude { return t }
         return activities.first == .timer ? .timer : .home
+    }
+
+    // MARK: Tabs per Trackpad-Wischen wechseln (zwei Finger links/rechts, solange die Insel offen ist)
+
+    private var swipeMonitor: Any?
+    private var swipeAccum: CGFloat = 0
+    private var swipeFired = false
+    private var swipePassThrough = false
+
+    func installSwipeMonitor() {
+        guard swipeMonitor == nil else { return }
+        swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+            self?.handleSwipe(e) ?? e
+        }
+    }
+
+    private func handleSwipe(_ e: NSEvent) -> NSEvent? {
+        guard isExpanded, !dropMode, draggingTab == nil, e.hasPreciseScrollingDeltas,
+              let host = hostView, e.window === host.window else { return e }
+        // Nachlauf (Schwung) einer Geste, die schon einen Tab gewechselt hat, schlucken
+        if e.momentumPhase != [] { return swipeFired ? nil : e }
+        if e.phase == .began || e.phase == .mayBegin {
+            swipeAccum = 0
+            swipeFired = false
+            // Liegt unter dem Zeiger etwas, das selbst seitlich scrollt (z. B. Ablage), bleibt Wischen dort normales Scrollen
+            swipePassThrough = Self.scrollsHorizontally(host.hitTest(host.convert(e.locationInWindow, from: nil)))
+        }
+        if swipePassThrough { return e }
+        let dx = e.scrollingDeltaX, dy = e.scrollingDeltaY
+        guard abs(dx) > abs(dy) * 1.2 || swipeFired else { return e }
+        // Fingerbewegung (unabhängig von „Natürliches Scrollen“): negativ = nach links
+        swipeAccum += e.isDirectionInvertedFromDevice ? dx : -dx
+        if !swipeFired, abs(swipeAccum) > 45 {
+            swipeFired = true
+            stepTab(swipeAccum < 0 ? 1 : -1)
+        }
+        if e.phase == .ended || e.phase == .cancelled { swipeAccum = 0 }
+        return nil
+    }
+
+    private static func scrollsHorizontally(_ v: NSView?) -> Bool {
+        var v = v
+        while let cur = v {
+            if let sv = cur as? NSScrollView, let doc = sv.documentView, doc.frame.width > sv.contentSize.width + 1 { return true }
+            v = cur.superview
+        }
+        return false
+    }
+
+    /// Zum nächsten (+1) bzw. vorherigen (−1) sichtbaren Tab, in der Reihenfolge der Tab-Leiste
+    func stepTab(_ d: Int) {
+        let tabs = orderedTabs
+        guard !tabs.isEmpty else { return }
+        let i = tabs.firstIndex(of: tab) ?? 0
+        let j = i + d
+        guard j >= 0, j < tabs.count else { return }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { tab = tabs[j] }
+        DevBridge.log("Wischen → Tab \(tabs[j].rawValue)")
+        haptic()
     }
 
     func beginDrop() {

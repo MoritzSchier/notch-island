@@ -22,6 +22,7 @@ struct ExpandedView: View {
                     case .mirror: MirrorTabView().transition(.opacity)
                     case .audio: AudioTabView().transition(.opacity)
                     case .widgets: WidgetsView().transition(.opacity)
+                    case .agenda: AgendaTabView().transition(.opacity)
                     }
                 }
             }

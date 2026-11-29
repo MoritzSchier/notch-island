@@ -194,6 +194,7 @@ struct TabOptionsView: View {
     @AppStorage(Opt.claudeUsage) private var claudeUsage = true
     @AppStorage(Opt.claudeSound) private var claudeSound = true
     @AppStorage(Prefs.claudePrimary) private var claudePrimary = "auto"
+    @AppStorage(Prefs.calendarSource) private var calendarSource = "calendar"
     @AppStorage(Opt.colorHex) private var cHex = true
     @AppStorage(Opt.colorRGB) private var cRGB = true
     @AppStorage(Opt.colorBin) private var cBin = true
@@ -214,6 +215,8 @@ struct TabOptionsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("Tabs sortieren, ein- und ausblenden")).font(.headline)
                     Text(tr("Zeilen mit der Maus an ☰ nach oben oder unten ziehen – oder die Pfeile nutzen. Häkchen = Tab wird angezeigt, Regler-Symbol = Optionen. Tipp: Auch direkt in der Insel kannst du Tabs per Drag & Drop verschieben."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(tr("Mit zwei Fingern nach links oder rechts wischen wechselt den Tab, solange die Insel offen ist."))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -271,6 +274,15 @@ struct TabOptionsView: View {
             Text(tr("Die Kamera läuft nur, solange der Tab offen ist.")).font(.caption).foregroundStyle(.secondary)
         case .audio:
             Text(tr("Zeigt alle Ein- und Ausgabegeräte zum schnellen Wechseln.")).font(.caption).foregroundStyle(.secondary)
+        case .agenda:
+            if SemesterPlaner.isInstalled {
+                Picker(tr("Termine & Fristen aus"), selection: $calendarSource) {
+                    Text(tr("Apple Kalender & Erinnerungen")).tag("calendar")
+                    Text(tr("Semester-Planer")).tag("semesterplaner")
+                }
+            }
+            Text(tr("Die nächsten 7 Tage auf einen Blick – links die Termine, rechts fällige Erinnerungen bzw. Fristen."))
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
