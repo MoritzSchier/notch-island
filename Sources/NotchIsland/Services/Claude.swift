@@ -144,8 +144,8 @@ final class ClaudeService: ObservableObject {
             let r = self.detectGenerating(pid: pid)
             DispatchQueue.main.async {
                 self.polling = false
-                // Eine offene Rückfrage zählt als "wartet" – nicht als fertig
-                self.applyDetection(r.generating || !r.questions.isEmpty, complete: r.complete, visited: r.visited)
+                // Eine offene Erlaubnis oder Rückfrage zählt als "wartet" – nicht als fertig
+                self.applyDetection(r.generating || !r.questions.isEmpty || !r.permissions.isEmpty, complete: r.complete, visited: r.visited)
                 self.updateDesktopSessions(r.windows)
                 self.lastAXPrompts = r.permissions + r.questions
                 self.applyPrompts(self.lastAXPrompts)

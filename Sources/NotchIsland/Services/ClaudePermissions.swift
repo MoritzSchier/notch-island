@@ -346,6 +346,20 @@ extension ClaudeService {
         applyPrompts(lastAXPrompts)
     }
 
+    /// Zwischen mehreren gleichzeitig offenen Anfragen wechseln (Klick auf „x offen“).
+    func cyclePrompt() {
+        let ext = externalPrompts.map { PermissionScanner.Found(prompt: $0, elements: []) }
+        let all = lastAXPrompts + ext
+        guard all.count > 1 else { return }
+        let idx = all.firstIndex(where: { $0.prompt.key == permission?.key }) ?? 0
+        let next = all[(idx + 1) % all.count]
+        permissionElements = next.elements
+        if let w = next.window { attentionWindow = w }
+        permission = next.prompt
+        haptic()
+        IslandModel.shared.setNeedsRecompute()
+    }
+
     func demoQuestion() {
         permissionIsDemo = true
         permissionElements = []
@@ -382,7 +396,12 @@ extension ClaudeService {
 
 /// Privater Austauschordner mit dem Claude-Code-Hook (notch-mcp --hook permission)
 enum HookChannel {
-    static let dir: URL = {
+    static var dir: URL = {
+        if let custom = ProcessInfo.processInfo.environment["NOTCH_HOOK_DIR"], !custom.isEmpty {
+            let d = URL(fileURLWithPath: custom)
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            return d
+        }
         let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/NotchIsland/hook")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return d
@@ -432,9 +451,13 @@ struct PermissionView: View {
                                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.claude)
                                     .lineLimit(1)
                                 if claude.queueCount > 1 {
-                                    Text("\(claude.queueCount) offen").font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.black).padding(.horizontal, 6).padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.claude))
+                                    Button { claude.cyclePrompt() } label: {
+                                        Text(tr("\(claude.queueCount) offen")).font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.black).padding(.horizontal, 6).padding(.vertical, 1)
+                                            .background(Capsule().fill(Color.claude))
+                                    }
+                                    .buttonStyle(PressableStyle())
+                                    .help(tr("Nächste offene Anfrage zeigen"))
                                 }
                                 if !p.progress.isEmpty {
                                     Text(p.progress).font(.system(size: 10, weight: .semibold).monospacedDigit())

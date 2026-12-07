@@ -290,9 +290,11 @@ final class IslandModel: ObservableObject {
             let strip: CGFloat = Opt.on(Opt.claudeUsage) ? 0 : 48
             let count = SessionStore.shared.sessions.count
             if count > 0 {
+                let hasExplicitTask = ClaudeService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
                 // Kopfzeile + Abstand oben + Liste + Abstände + Fußzeile (+ Nutzungsleiste), Fenster ist max. 380 hoch
-                let h = n.height + 10 + SessionsPanel.height(for: count) + 10 + 22 + 16 + 8 + (48 - strip) + (strip == 0 ? 10 : 0)
-                return CGSize(width: max(700, n.width + 480), height: min(h, 370))
+                let extra: CGFloat = hasExplicitTask ? 116 : 0
+                let h = n.height + 10 + SessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8 + (48 - strip) + (strip == 0 ? 10 : 0)
+                return CGSize(width: max(700, n.width + 480), height: min(h, 376))
             }
             return ClaudeService.shared.current != nil ? CGSize(width: max(700, n.width + 480), height: 318 - strip) : CGSize(width: big, height: 282 - strip)
         case .web: return CGSize(width: big, height: WebFavorites.shared.rows > 1 ? 206 : 150)
@@ -334,7 +336,10 @@ final class IslandModel: ObservableObject {
 
     var secondary: ActivityKind? {
         guard case .compact(let k) = presentation, k != .ringing, k != .permission else { return nil }
-        return activities.first { $0 != k && $0 != .ringing && $0 != .permission }
+        return activities.first {
+            $0 != k && $0 != .ringing && $0 != .permission
+                && !((k == .sessions && $0 == .claude) || (k == .claude && $0 == .sessions))
+        }
     }
 
     // MARK: Verknüpfung mit den Diensten
@@ -381,10 +386,14 @@ final class IslandModel: ObservableObject {
             if calls.ringing != nil { a.append(.ringing) }
             if calls.active != nil { a.append(.call) }
         }
-        if ClaudeService.shared.current != nil && ClaudeService.shared.isPrimary { a.append(.claude) }
-        if Prefs.on(Prefs.showSessions), SessionStore.shared.hasActivity { a.append(.sessions) }
+        let sessionsActive = Prefs.on(Prefs.showSessions) && SessionStore.shared.hasActivity
+        let explicitTask = ClaudeService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
+        if ClaudeService.shared.current != nil && ClaudeService.shared.isPrimary && (!sessionsActive || explicitTask) {
+            a.append(.claude)
+        }
+        if sessionsActive { a.append(.sessions) }
         if TimerService.shared.hasActive { a.append(.timer) }
-        if ClaudeService.shared.current != nil && !ClaudeService.shared.isPrimary { a.append(.claude) }
+        if ClaudeService.shared.current != nil && !a.contains(.claude) { a.append(.claude) }
         if Prefs.on(Prefs.showMedia), MediaController.shared.now?.isPlaying == true { a.append(.media) }
         if Prefs.on(Prefs.showCalendar), CalendarService.shared.soon != nil { a.append(.meeting) }
         if Prefs.on(Prefs.showDownloads), !DownloadMonitor.shared.active.isEmpty { a.append(.download) }
@@ -506,9 +515,9 @@ final class IslandModel: ObservableObject {
         let notchHalf = notchSize.width / 2
         let t: IslandTab?
         if dx > half {
-            t = secondary == .media ? .home : nil          // Blase rechts neben der Insel
-        } else if k == .sessions {
-            t = dx > notchHalf ? .claude : nil              // nur der rechte Flügel mit den Punkten
+            t = secondary == .media ? .home : secondary?.tab // Blase rechts neben der Insel
+        } else if k == .sessions || k == .claude {
+            t = abs(dx) > notchHalf ? .claude : nil         // Stern links, Punkte/Timer rechts
         } else if k == .media {
             t = abs(dx) > notchHalf ? .home : nil           // Cover links, Equalizer rechts
         } else {
@@ -593,11 +602,15 @@ final class IslandModel: ObservableObject {
     /// Normales Öffnen: Claude, wenn es gerade Haupt-Tab ist; sonst der zuletzt geöffnete Tab
     /// (war das Claude, geht es auf Start).
     private func defaultTab() -> IslandTab {
-        // „Claude als Haupt-Tab“: bei großen Aufgaben (bzw. immer) und wenn eine Claude-Code-Sitzung auf dich wartet
+        // „Claude als Haupt-Tab“: bei großen Aufgaben / aktiven Claude-Code-Sessions (bzw. immer)
         let claude = ClaudeService.shared
         if isVisible(.claude), claude.primaryMode != .off {
-            let waiting = SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .blocked }
-            if claude.isPrimary || waiting { return .claude }
+            let store = SessionStore.shared
+            let sessionBusyOrWaiting = store.sessions.contains {
+                let st = store.displayStatus($0)
+                return st == .blocked || st == .working
+            }
+            if claude.isPrimary || sessionBusyOrWaiting { return .claude }
         }
         if let t = lastTab { return t == .claude ? .home : t }
         if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"), t != .claude { return t }

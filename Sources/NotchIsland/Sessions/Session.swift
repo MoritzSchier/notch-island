@@ -56,8 +56,12 @@ struct ClaudeSession: Codable, Sendable, Identifiable, Equatable {
     /// Number of subagents still running. A finished main turn with open
     /// subagents stays yellow.
     var subagents: Int?
+    /// Last user prompt captured directly by the UserPromptSubmit hook.
+    var prompt: String?
     /// Session title from Claude Code's register, filled in by the loader.
     var title: String?
+    /// How the session was launched (e.g. "cli" or "claude-desktop"), filled in by the loader.
+    var entrypoint: String?
     /// What the session is working on: its latest prompt, filled in by the store.
     var activity: String?
     /// Latest tool call of the main thread, filled in by the store.
@@ -102,15 +106,39 @@ struct ClaudeSession: Codable, Sendable, Identifiable, Equatable {
 }
 
 enum SessionCoding {
+    nonisolated(unsafe) private static let withFractions: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    nonisolated(unsafe) private static let withoutFractions: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func parseISO8601(_ string: String) -> Date? {
+        withFractions.date(from: string) ?? withoutFractions.date(from: string)
+    }
+
     static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { dec in
+            let container = try dec.singleValueContainer()
+            let str = try container.decode(String.self)
+            if let date = parseISO8601(str) { return date }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(str)")
+        }
         return decoder
     }
 
     static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .custom { date, enc in
+            var container = enc.singleValueContainer()
+            try container.encode(withFractions.string(from: date))
+        }
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
     }

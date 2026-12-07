@@ -10,6 +10,13 @@ struct ClaudeTabView: View {
             // Mehrere Claude-Desktop-Fenster? Dann rechts die Übersicht dieser Sitzungen.
             let showDesktop = claude.visibleSessions.count > 1 || (claude.visibleSessions.count == 1 && claude.current?.steps.isEmpty != false)
             if !sessions.sessions.isEmpty {
+                if let t = claude.current, t.source != .desktop || !t.steps.isEmpty {
+                    HStack(alignment: .top, spacing: 14) {
+                        ClaudeTaskCard(task: t).frame(maxWidth: .infinity)
+                        ClaudeStepsView(task: t).frame(width: 240)
+                    }
+                    .frame(height: 106)
+                }
                 SessionsPanel().frame(maxHeight: .infinity)
             } else if let t = claude.current {
                 HStack(alignment: .top, spacing: 14) {

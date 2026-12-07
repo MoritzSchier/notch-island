@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MediaController.shared.start()
             ClaudeService.shared.start()
             SessionStore.shared.start()
+            ClaudeHookMigration.runIfNeeded()
             DockBadgeMonitor.shared.start()
             NotificationBannerMonitor.shared.start()
             NotificationDBMonitor.shared.start()

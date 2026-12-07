@@ -611,5 +611,9 @@ extension Loc {
         "Terminal nach vorn": "Bring terminal to front",
         "Wartet auf dich": "Waiting for you",
         "Wartet auf Freigabe": "Waiting for approval",
+        "Wartet im Terminal auf Freigabe": "Waiting for approval in terminal",
+        "Wartet im Terminal auf Eingabe": "Waiting for input in terminal",
+        "%@ offen": "%@ open",
+        "Nächste offene Anfrage zeigen": "Show next open request",
     ]
 }

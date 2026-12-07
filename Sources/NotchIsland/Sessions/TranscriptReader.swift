@@ -8,27 +8,43 @@ import Foundation
 final class TranscriptReader {
     private struct CacheEntry {
         var modified: Date
-        var prompt: String?
+        var tailPrompt: String?
+        var fallbackPrompt: String?
+        var customTitle: String?
         var activity: Date?
         var tool: String?
     }
 
     private let projectsDirectory: URL
     private let tailBytes: Int
+    private let headBytes: Int
     private var cache: [String: CacheEntry] = [:]
     private var pathCache: [String: URL] = [:]
 
     init(
         projectsDirectory: URL = NotchPaths.claudeProjects,
-        tailBytes: Int = 96 * 1024
+        tailBytes: Int = 512 * 1024,
+        headBytes: Int = 64 * 1024
     ) {
         self.projectsDirectory = projectsDirectory
         self.tailBytes = tailBytes
+        self.headBytes = headBytes
     }
 
-    /// Latest user prompt of that session, trimmed to one line.
+    /// Latest user prompt found directly in the recent tail of that session's transcript.
+    func tailPrompt(for sessionId: String) -> String? {
+        entry(for: sessionId)?.tailPrompt
+    }
+
+    /// Latest user prompt of that session, trimmed to one line (with head/cache fallback for huge turns).
     func lastPrompt(for sessionId: String) -> String? {
-        entry(for: sessionId)?.prompt
+        guard let e = entry(for: sessionId) else { return nil }
+        return e.tailPrompt ?? e.fallbackPrompt
+    }
+
+    /// Custom conversation title stored in the transcript (`type: "custom-title"`), if any.
+    func customTitle(for sessionId: String) -> String? {
+        entry(for: sessionId)?.customTitle
     }
 
     /// When the main conversation last wrote something. Subagent entries do not
@@ -42,20 +58,35 @@ final class TranscriptReader {
         entry(for: sessionId)?.tool
     }
 
-    /// One parse per transcript change serves both readers.
+    /// One parse per transcript change serves all readers.
     private func entry(for sessionId: String) -> CacheEntry? {
         guard let url = transcriptURL(for: sessionId) else { return nil }
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
             .contentModificationDate ?? .distantPast
 
-        if let cached = cache[sessionId], cached.modified == modified {
-            return cached
+        let previous = cache[sessionId]
+        if let previous, previous.modified == modified {
+            return previous
         }
 
-        let tail = readTail(of: url)
+        let (tail, usedOffset) = readTail(of: url)
+        let recentPrompt = Self.extractLastPrompt(from: tail)
+        let fallback: String?
+        if recentPrompt != nil {
+            fallback = recentPrompt
+        } else if let prev = previous?.tailPrompt ?? previous?.fallbackPrompt {
+            fallback = prev
+        } else if usedOffset > 0 {
+            fallback = Self.extractLastPrompt(from: readHead(of: url))
+        } else {
+            fallback = nil
+        }
+
         let fresh = CacheEntry(
             modified: modified,
-            prompt: Self.extractLastPrompt(from: tail),
+            tailPrompt: recentPrompt,
+            fallbackPrompt: fallback,
+            customTitle: Self.extractCustomTitle(from: tail) ?? previous?.customTitle,
             activity: Self.extractLastActivity(from: tail),
             tool: Self.extractLastTool(from: tail)
         )
@@ -84,30 +115,61 @@ final class TranscriptReader {
         return nil
     }
 
-    private func readTail(of url: URL) -> String {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+    private func readTail(of url: URL) -> (String, UInt64) {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return ("", 0) }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
         let offset = size > UInt64(tailBytes) ? size - UInt64(tailBytes) : 0
         try? handle.seek(toOffset: offset)
         let data = (try? handle.readToEnd()) ?? Data()
+        return (String(decoding: data, as: UTF8.self), offset)
+    }
+
+    private func readHead(of url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: headBytes)) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Walks the lines backwards and returns the first real user prompt.
+    /// Walks the lines backwards and returns the first real user prompt
+    /// (supports both `"type": "user"` messages and Claude Code 2.1+ `"type": "last-prompt"` summaries).
     static func extractLastPrompt(from tail: String) -> String? {
         for line in tail.components(separatedBy: "\n").reversed() {
             guard line.hasPrefix("{"),
                   let data = line.data(using: .utf8),
-                  let entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  entry["type"] as? String == "user",
+                  let entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            let type = entry["type"] as? String
+            if type == "last-prompt",
+               let lp = entry["lastPrompt"] as? String,
+               let cleaned = clean(lp) {
+                return cleaned
+            }
+            guard type == "user",
                   entry["isMeta"] as? Bool != true,
                   entry["isSidechain"] as? Bool != true,
+                  entry["toolUseResult"] == nil,
                   let message = entry["message"] as? [String: Any],
                   let text = text(from: message["content"]),
                   let cleaned = clean(text)
             else { continue }
             return cleaned
+        }
+        return nil
+    }
+
+    static func extractCustomTitle(from tail: String) -> String? {
+        for line in tail.components(separatedBy: "\n").reversed() {
+            // Schneller Vorfilter: nur Zeilen mit dem Titel-Typ überhaupt als JSON lesen
+            guard line.contains("custom-title"), line.hasPrefix("{"),
+                  let data = line.data(using: .utf8),
+                  let entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  entry["type"] as? String == "custom-title",
+                  let title = (entry["customTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty
+            else { continue }
+            return title
         }
         return nil
     }
@@ -138,8 +200,11 @@ final class TranscriptReader {
                   let message = entry["message"] as? [String: Any]
             else { continue }
             let type = entry["type"] as? String
-            if type == "user", entry["isMeta"] as? Bool != true,
-               let text = text(from: message["content"]), clean(text) != nil {
+            if type == "user",
+               entry["isMeta"] as? Bool != true,
+               entry["toolUseResult"] == nil,
+               let text = text(from: message["content"]),
+               clean(text) != nil {
                 return nil
             }
             guard type == "assistant", let parts = message["content"] as? [[String: Any]] else { continue }

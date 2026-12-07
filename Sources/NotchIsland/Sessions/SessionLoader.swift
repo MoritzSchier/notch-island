@@ -95,29 +95,104 @@ enum SessionLoader {
             guard let entry = registry[sessionId], entry.isRealTerminal else { continue }
             var session = state
             session.title = entry.name
+            session.entrypoint = entry.entrypoint
             if let started = entry.startedDate { session.startedAt = started }
+            session = reconcile(session, with: entry, now: now)
             sessions.append(session)
         }
 
         // Background tasks are deliberately started jobs, not forgotten tabs, so
-        // they are listed even before they report anything of their own.
+        // they are listed even before they report anything of their own. Also include
+        // interactive sessions that are actively busy or waiting (e.g. started before
+        // hooks were connected).
         for (sessionId, entry) in registry
-        where entry.isRealTerminal && !entry.isInteractive
-            && states[sessionId] == nil && isAlive(entry.pid) {
-            sessions.append(
-                ClaudeSession(
-                    sessionId: sessionId,
-                    status: .ready,
-                    project: entry.project,
-                    cwd: entry.cwd ?? "",
-                    startedAt: entry.startedDate ?? now,
-                    updatedAt: entry.startedDate ?? now,
-                    title: entry.name
-                )
+        where entry.isRealTerminal && states[sessionId] == nil && isAlive(entry.pid)
+            && (!entry.isInteractive || entry.status == "busy" || entry.status == "waiting") {
+            let initialStatus: SessionStatus
+            var message: String?
+            switch entry.status {
+            case "busy": initialStatus = .working
+            case "waiting":
+                initialStatus = .blocked
+                message = waitingMessage(for: entry.waitingFor)
+            default: initialStatus = .ready
+            }
+            var s = ClaudeSession(
+                sessionId: sessionId,
+                status: initialStatus,
+                project: entry.project,
+                cwd: entry.cwd ?? "",
+                message: message,
+                startedAt: entry.startedDate ?? now,
+                updatedAt: entry.statusUpdatedDate ?? entry.startedDate ?? now,
+                title: entry.name
             )
+            s.entrypoint = entry.entrypoint
+            sessions.append(s)
         }
 
         return sort(sessions)
+    }
+
+    /// Reconciles hook-written session state with Claude Code's own live process register
+    /// (`~/.claude/sessions/<pid>.json`), which updates immediately on user interrupts (`Esc`),
+    /// terminal-only dialogs (`ExitPlanMode`, "In Terminal") and terminal prompt answers.
+    static func reconcile(_ session: ClaudeSession, with entry: RegistryEntry, now: Date = Date()) -> ClaudeSession {
+        guard let regStatus = entry.status else { return session }
+        var s = session
+        let regDate = entry.statusUpdatedDate
+
+        switch regStatus {
+        case "waiting":
+            // Terminal itself is waiting for approval/input (e.g. ExitPlanMode or handed back to terminal).
+            if regDate == nil || regDate! >= s.updatedAt.addingTimeInterval(-1.0) {
+                s.status = .blocked
+                if s.message == nil || s.message?.isEmpty == true {
+                    s.message = waitingMessage(for: entry.waitingFor)
+                }
+                if let regDate, regDate > s.updatedAt { s.updatedAt = regDate }
+            }
+        case "busy":
+            if s.status == .blocked, let regDate, regDate > s.updatedAt.addingTimeInterval(0.05) {
+                s.status = .working
+                s.message = nil
+                s.updatedAt = regDate
+            } else if (s.status == .ready || s.status == .done), let regDate, regDate > s.updatedAt.addingTimeInterval(0.5) {
+                s.status = .working
+                s.message = nil
+                s.updatedAt = regDate
+            }
+        case "idle", "shell":
+            // User interrupted the turn (`Esc` / `Ctrl+C`) -> `Stop` never fired; heal stuck yellow dot.
+            if s.status == .working,
+               let regDate,
+               regDate > s.updatedAt.addingTimeInterval(0.05),
+               now.timeIntervalSince(regDate) >= 0.5 {
+                s.status = .ready
+                s.subagents = 0
+                s.message = nil
+                s.updatedAt = regDate
+            } else if s.status == .blocked,
+                      let regDate,
+                      regDate > s.updatedAt.addingTimeInterval(1.0),
+                      now.timeIntervalSince(regDate) >= 0.5 {
+                // User cancelled an interactive terminal prompt (`Esc` after > 1 s), without wiping StopFailure.
+                s.status = .ready
+                s.message = nil
+                s.updatedAt = regDate
+            }
+        default:
+            break
+        }
+        return s
+    }
+
+    static func waitingMessage(for waitingFor: String?) -> String? {
+        switch waitingFor {
+        case "permission prompt": return tr("Wartet im Terminal auf Freigabe")
+        case "input needed", "dialog open": return tr("Wartet im Terminal auf Eingabe")
+        default: return waitingFor
+        }
     }
 
     /// How far the transcript must be ahead of the block before it counts.
@@ -146,11 +221,15 @@ enum SessionLoader {
 
     /// Attention first, then oldest session first. The second criterion is the
     /// start time on purpose: the dots must not shuffle on every status update.
-    static func sort(_ sessions: [ClaudeSession]) -> [ClaudeSession] {
+    /// Pass `displayStatus` so acknowledged or expired `.done` sessions sort as `.ready`.
+    static func sort(
+        _ sessions: [ClaudeSession],
+        displayStatus: ((ClaudeSession) -> SessionStatus)? = nil
+    ) -> [ClaudeSession] {
         sessions.sorted { lhs, rhs in
-            if lhs.status.priority != rhs.status.priority {
-                return lhs.status.priority < rhs.status.priority
-            }
+            let lp = (displayStatus?(lhs) ?? lhs.status).priority
+            let rp = (displayStatus?(rhs) ?? rhs.status).priority
+            if lp != rp { return lp < rp }
             if lhs.startedAt != rhs.startedAt { return lhs.startedAt < rhs.startedAt }
             return lhs.sessionId < rhs.sessionId
         }

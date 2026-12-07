@@ -40,6 +40,7 @@ struct HeaderBar: View {
     @ObservedObject var model = IslandModel.shared
     @ObservedObject var battery = BatteryMonitor.shared
     @ObservedObject var claude = ClaudeService.shared
+    @ObservedObject var sessions = SessionStore.shared
     @ObservedObject var shelf = ShelfStore.shared
 
     var body: some View {
@@ -77,7 +78,11 @@ struct HeaderBar: View {
 
     private func dot(for t: IslandTab) -> Color? {
         switch t {
-        case .claude: return claude.current != nil ? .claude : nil
+        case .claude:
+            if sessions.sessions.contains(where: { sessions.displayStatus($0) == .blocked }) { return SessionStatus.blocked.color }
+            if claude.current != nil || sessions.sessions.contains(where: { sessions.displayStatus($0) == .working }) { return .claude }
+            if sessions.sessions.contains(where: { sessions.displayStatus($0) == .done }) { return SessionStatus.done.color }
+            return nil
         case .timer: return TimerService.shared.hasActive ? .orange : nil
         case .shelf: return shelf.items.isEmpty ? nil : .blue
         default: return nil
@@ -499,6 +504,7 @@ struct QuickTiles: View {
     @ObservedObject var model = IslandModel.shared
     @ObservedObject var timers = TimerService.shared
     @ObservedObject var claude = ClaudeService.shared
+    @ObservedObject var sessions = SessionStore.shared
     @ObservedObject var shelf = ShelfStore.shared
     @ObservedObject var badges = DockBadgeMonitor.shared
 
@@ -520,7 +526,15 @@ struct QuickTiles: View {
                     Text(shelf.items.isEmpty ? tr("Leer") : "\(shelf.items.count)")
                 } action: { model.tab = .shelf }
                 tile(symbol: "sparkle", tint: .claude, title: tr("Claude")) {
-                    Text(claude.current != nil ? tr("Läuft") : (claude.history.isEmpty ? tr("Bereit") : tr("Fertig")))
+                    if sessions.sessions.contains(where: { sessions.displayStatus($0) == .blocked }) {
+                        Text(tr("Wartet auf dich"))
+                    } else if claude.current != nil || sessions.sessions.contains(where: { sessions.displayStatus($0) == .working }) {
+                        Text(tr("Läuft"))
+                    } else if sessions.sessions.contains(where: { sessions.displayStatus($0) == .done }) || !claude.history.isEmpty {
+                        Text(tr("Fertig"))
+                    } else {
+                        Text(tr("Bereit"))
+                    }
                 } action: { model.tab = .claude }
             }
             if !badges.badges.isEmpty {

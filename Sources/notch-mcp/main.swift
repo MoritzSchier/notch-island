@@ -53,7 +53,8 @@ if args.contains("--install-claude") {
 if args.contains("--install-claude-code") {
     let exe = URL(fileURLWithPath: args[0]).standardizedFileURL.resolvingSymlinksInPath().path
     let cmd = exe.replacingOccurrences(of: " ", with: "\\ ")
-    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
+    let url = ProcessInfo.processInfo.environment["NOTCH_CLAUDE_SETTINGS"].map { URL(fileURLWithPath: $0) }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
     try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     var cfg: [String: Any] = [:]
     if let raw = try? Data(contentsOf: url), !raw.isEmpty {
@@ -73,14 +74,14 @@ if args.contains("--install-claude-code") {
         (group["hooks"] as? [[String: Any]] ?? []).contains { ($0["command"] as? String ?? "").contains("notch-hook.py") }
     }
     if !ownStatusHook {
-        for event in ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStop"] {
+        for event in ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "StopFailure",
+                      "SessionEnd", "SubagentStart", "SubagentStop"] {
             wanted.append((event, "session \(event)", 5, nil))
         }
-        wanted.append(("PreToolUse", "session SubagentStart", 5, "Agent|Task"))
     }
-    // Alte Notch-Island-Einträge überall entfernen (auch frühere Status-Hooks)
-    for event in ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStop",
-                  "PermissionRequest", "PreToolUse"] {
+    // Alte Notch-Island-Einträge überall entfernen (auch frühere Status-Hooks wie PreToolUse Agent|Task)
+    for event in ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "StopFailure",
+                  "SessionEnd", "SubagentStart", "SubagentStop", "PermissionRequest", "PreToolUse"] {
         var list = hooks[event] as? [[String: Any]] ?? []
         list = list.filter { group in
             let hs = group["hooks"] as? [[String: Any]] ?? []
@@ -115,7 +116,12 @@ if args.contains("--install-claude-code") {
 // Läuft die App nicht, bestätigt sie die Anfrage nicht binnen 3 s, antwortet niemand oder kommt
 // „Im Terminal“, endet der Hook ohne Ausgabe → Claude Code fragt wie gewohnt im Terminal.
 
-let hookDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/NotchIsland/hook")
+let hookDir: URL = {
+    if let custom = ProcessInfo.processInfo.environment["NOTCH_HOOK_DIR"], !custom.isEmpty {
+        return URL(fileURLWithPath: custom)
+    }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/NotchIsland/hook")
+}()
 
 func readHookInput() -> [String: Any] {
     guard isatty(fileno(stdin)) == 0 else { return [:] }
@@ -221,18 +227,41 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
     let previous = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     var subagents = (previous["subagents"] as? NSNumber)?.intValue ?? 0
     var mainStopped = previous["mainStopped"] as? Bool ?? false
-    let message = String((input["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+    var message = String((input["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+    var prompt = previous["prompt"] as? String
     let status: String
     switch event {
     case "SessionStart":
-        status = "ready"; subagents = 0; mainStopped = false
+        status = "ready"; subagents = 0; mainStopped = false; prompt = nil
     case "UserPromptSubmit":
         // Ein neuer Turn startet sauber – heilt auch einen verrutschten Zähler
         status = "working"; subagents = 0; mainStopped = false
+        if let rawPrompt = input["prompt"] as? String {
+            let flat = rawPrompt
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\t", with: " ")
+                .split(separator: " ", omittingEmptySubsequences: true)
+                .joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !flat.isEmpty { prompt = String(flat.prefix(240)) }
+        }
     case "Notification":
-        // Nach 60 s Leerlauf schickt Claude auch einen Hinweis – das ist keine Frage, fertig bleibt grün
-        let idleNudge = message.lowercased().contains("waiting for your input")
-        status = (idleNudge && mainStopped && subagents == 0) ? (previous["status"] as? String ?? "done") : "blocked"
+        let ntype = (input["notification_type"] as? String ?? "").lowercased()
+        let nonBlockingTypes: Set<String> = [
+            "idle_prompt", "agent_completed", "auth_success", "auth_storage_failure",
+            "computer_use_enter", "computer_use_exit", "plugin_notification", "push_notification"
+        ]
+        if ntype == "elicitation_complete" || ntype == "elicitation_response" {
+            // Rückfrage/Elicitation wurde beantwortet → Arbeit läuft weiter
+            status = (mainStopped && subagents == 0) ? "done" : "working"
+        } else if nonBlockingTypes.contains(ntype) {
+            status = previous["status"] as? String ?? ((mainStopped && subagents == 0) ? "done" : "ready")
+        } else {
+            // Nach 60 s Leerlauf schickt Claude auch einen Hinweis – das ist keine Frage, fertig bleibt grün
+            let idleNudge = message.lowercased().contains("waiting for your input")
+            status = (idleNudge && mainStopped && subagents == 0) ? (previous["status"] as? String ?? "done") : "blocked"
+        }
     case "SubagentStart":
         subagents += 1; status = "working"
     case "SubagentStop":
@@ -241,11 +270,18 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
         status = (previous["status"] as? String) == "blocked" ? "blocked" : ((mainStopped && subagents == 0) ? "done" : "working")
     case "Stop":
         mainStopped = true; status = subagents == 0 ? "done" : "working"
+    case "StopFailure":
+        // API-/Rate-Limit-Abbruch: Turn ist vorbei, Session nicht dauerhaft auf „arbeitet“ stehen lassen
+        mainStopped = true; subagents = 0; status = "blocked"
+        if message.isEmpty {
+            let errText = (input["error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            message = errText.isEmpty ? "API error" : String(errText.prefix(200))
+        }
     default:
         exit(0)
     }
     let stamp: String = {
-        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f.string(from: Date())
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f.string(from: Date())
     }()
     var record: [String: Any] = [
         "sessionId": sessionId, "status": status,
@@ -253,6 +289,7 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
         "cwd": cwd, "startedAt": previous["startedAt"] as? String ?? stamp, "updatedAt": stamp,
         "subagents": subagents, "mainStopped": mainStopped,
     ]
+    if let prompt, !prompt.isEmpty { record["prompt"] = prompt }
     // Nur eine blockierte Session zeigt eine Meldung, und die überlebt Folge-Ereignisse
     if status == "blocked" {
         let m = message.isEmpty ? (previous["message"] as? String ?? "") : message

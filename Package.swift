@@ -7,5 +7,6 @@ let package = Package(
     targets: [
         .executableTarget(name: "NotchIsland", path: "Sources/NotchIsland"),
         .executableTarget(name: "notch-mcp", path: "Sources/notch-mcp"),
+        .testTarget(name: "NotchIslandTests", dependencies: ["NotchIsland"], path: "Tests/NotchIslandTests"),
     ]
 )
