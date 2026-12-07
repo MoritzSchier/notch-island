@@ -49,7 +49,11 @@ extension ClaudeService {
             let existing = desktopSessions.first { $0.id == id }
             guard w.generating || w.waiting || existing != nil else { continue }
             var s = existing ?? DesktopSession(id: id, name: name, state: .running)
-            let newState: DesktopSession.State = w.waiting ? .waiting : (w.generating ? .running : .done)
+            var newState: DesktopSession.State = w.waiting ? .waiting : (w.generating ? .running : .done)
+            // Kurze Pausen zwischen zwei Werkzeugschritten (5-Sekunden-Schonfrist von `current`) nicht als „fertig“ werten
+            if newState == .done && s.state == .running && current?.source == .desktop {
+                newState = .running
+            }
             if s.state == .done && newState != .done { s.startedAt = Date() }
             if newState != s.state || s.window == nil {
                 s.state = newState

@@ -29,12 +29,19 @@ struct GeminiTabView: View {
         VStack(alignment: .leading, spacing: 10) {
             let showDesktop = gemini.visibleSessions.count > 1 || (gemini.visibleSessions.count == 1 && gemini.current?.steps.isEmpty != false)
             if !sessions.sessions.isEmpty {
-                if let t = gemini.current, t.source != .desktop || !t.steps.isEmpty {
-                    HStack(alignment: .top, spacing: 14) {
-                        GeminiTaskCard(task: t).frame(maxWidth: .infinity)
-                        ClaudeStepsView(task: t, accent: .gemini).frame(width: 240)
+                if let t = gemini.current {
+                    HStack(alignment: .top, spacing: 12) {
+                        GeminiTaskCard(task: t, compact: true)
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture { if t.source == .desktop { AppInfo.activate(Const.geminiBundle) } }
+                        if !t.steps.isEmpty {
+                            ClaudeStepsView(task: t, accent: .gemini).frame(width: 240)
+                        } else if gemini.visibleSessions.count > 1 {
+                            GeminiDesktopSessionsView().frame(width: 240)
+                        }
                     }
-                    .frame(height: 106)
+                    .frame(height: 108)
                 }
                 GeminiSessionsPanel().frame(maxHeight: .infinity)
             } else if let t = gemini.current {
@@ -225,50 +232,62 @@ struct GeminiSessionRow: View {
 
 struct GeminiTaskCard: View {
     let task: ClaudeTask
+    var compact: Bool = false
 
     var body: some View {
-        Card(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 11) {
+        Card(padding: compact ? 10 : 14) {
+            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+                HStack(spacing: compact ? 9 : 11) {
                     ZStack {
                         if let p = task.effectiveProgress {
-                            ProgressRing(progress: p, color: .gemini, lineWidth: 3.5).frame(width: 38, height: 38)
+                            ProgressRing(progress: p, color: .gemini, lineWidth: compact ? 3 : 3.5)
+                                .frame(width: compact ? 30 : 38, height: compact ? 30 : 38)
                         } else {
-                            Circle().stroke(Color.gemini.opacity(0.25), lineWidth: 3.5).frame(width: 38, height: 38)
+                            Circle().stroke(Color.gemini.opacity(0.25), lineWidth: compact ? 3 : 3.5)
+                                .frame(width: compact ? 30 : 38, height: compact ? 30 : 38)
                         }
-                        GeminiGlyph(size: 15, spinning: task.state == .running)
+                        GeminiGlyph(size: compact ? 13 : 15, spinning: task.state == .running)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(task.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        Text(task.title).font(.system(size: compact ? 13.5 : 15, weight: .semibold)).lineLimit(1)
                         Text(task.state == .waiting ? tr("Wartet auf deine Antwort") : sourceText)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: compact ? 10.5 : 11.5, weight: .medium))
                             .foregroundStyle(task.state == .waiting ? Color.yellow : Color.gemini)
                     }
                     Spacer(minLength: 0)
+                    if compact {
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            Text(formatDuration(ctx.date.timeIntervalSince(task.startedAt)))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.gemini)
+                        }
+                    }
                 }
                 if let d = task.detail {
                     Text(d)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: compact ? 11.5 : 12.5))
                         .foregroundStyle(Color.white.opacity(0.8))
-                        .lineLimit(2)
+                        .lineLimit(compact ? 1 : 2)
                         .contentTransition(.opacity)
                         .animation(.easeInOut(duration: 0.25), value: d)
                 }
                 Spacer(minLength: 0)
                 if let p = task.effectiveProgress {
-                    ProgressBar(progress: p, color: .gemini, height: 7)
+                    ProgressBar(progress: p, color: .gemini, height: compact ? 5 : 7)
                 } else {
-                    IndeterminateBar(color: .gemini, height: 7)
+                    IndeterminateBar(color: .gemini, height: compact ? 5 : 7)
                 }
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    HStack(spacing: 14) {
-                        stat(tr("Dauer"), formatDuration(ctx.date.timeIntervalSince(task.startedAt)))
-                        if let p = task.effectiveProgress { stat(tr("Fortschritt"), tr("\(Int((p * 100).rounded())) %")) }
-                        if !task.steps.isEmpty, let c = task.currentStep {
-                            stat(tr("Schritt"), "\(min(c + 1, task.steps.count)) / \(task.steps.count)")
+                if !compact {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        HStack(spacing: 14) {
+                            stat(tr("Dauer"), formatDuration(ctx.date.timeIntervalSince(task.startedAt)))
+                            if let p = task.effectiveProgress { stat(tr("Fortschritt"), tr("\(Int((p * 100).rounded())) %")) }
+                            if !task.steps.isEmpty, let c = task.currentStep {
+                                stat(tr("Schritt"), "\(min(c + 1, task.steps.count)) / \(task.steps.count)")
+                            }
+                            if let r = task.remaining(at: ctx.date) { stat(tr("Noch ca."), formatDuration(r)) }
+                            Spacer(minLength: 0)
                         }
-                        if let r = task.remaining(at: ctx.date) { stat(tr("Noch ca."), formatDuration(r)) }
-                        Spacer(minLength: 0)
                     }
                 }
             }

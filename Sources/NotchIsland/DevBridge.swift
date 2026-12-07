@@ -84,6 +84,12 @@ enum DevBridge {
         case "timer": TimerService.shared.start(seconds: Double(parts.count > 1 ? Int(parts[1]) ?? 300 : 300))
         case "canceltimers": TimerService.shared.timers.forEach { TimerService.shared.cancel($0.id) }
         case "demo": ClaudeService.shared.demo()
+        case "geminidemo": GeminiService.shared.demo()
+        case "claudedesk":
+            let title = parts.count > 1 ? parts.dropFirst().joined(separator: " ") : "Claude Desktop Chat"
+            ClaudeService.shared.handleExternal(["source": "desktop", "state": "running", "title": title])
+        case "claudedeskclear":
+            ClaudeService.shared.finish(.done, silent: true)
         case "color": if parts.count > 1, let c = RGBColor(hex: parts[1]) { ColorStore.shared.set(c) }
         case "clip": if parts.count > 1 { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(parts.dropFirst().joined(separator: " "), forType: .string) }
         case "battery":
@@ -129,7 +135,7 @@ enum DevBridge {
                 log("Aufgabe: \(t.due) \(t.title) · \(t.tag ?? "-")")
             }
         case "state":
-            log("presentation=\(model.presentation) activities=\(model.activities) media=\(String(describing: MediaController.shared.now)) inputs=\(AudioProcessMonitor.shared.inputApps) outputs=\(AudioProcessMonitor.shared.outputApps) claude=\(String(describing: ClaudeService.shared.current)) badges=\(DockBadgeMonitor.shared.badges.count) cal=\(CalendarService.shared.authorized)")
+            log("presentation=\(model.presentation) tab=\(model.tab.rawValue) activities=\(model.activities) media=\(String(describing: MediaController.shared.now)) inputs=\(AudioProcessMonitor.shared.inputApps) outputs=\(AudioProcessMonitor.shared.outputApps) claude=\(String(describing: ClaudeService.shared.current)) sessions=\(SessionStore.shared.sessions.count) badges=\(DockBadgeMonitor.shared.badges.count) cal=\(CalendarService.shared.authorized)")
         case "snap":
             let delay = parts.count > 1 ? Double(parts[1]) ?? 0.8 : 0.8
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { snapshot(name: parts.count > 2 ? parts[2] : "snap") }

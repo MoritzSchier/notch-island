@@ -369,9 +369,13 @@ final class IslandModel: ObservableObject {
             let strip: CGFloat = Opt.on(Opt.claudeUsage) ? 0 : 48
             let count = SessionStore.shared.sessions.count
             if count > 0 {
-                let hasExplicitTask = ClaudeService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
+                let hasStandaloneTask = ClaudeService.hasStandaloneTask(
+                    current: ClaudeService.shared.current,
+                    codeSessions: SessionStore.shared.sessions,
+                    displayStatus: { SessionStore.shared.displayStatus($0) }
+                )
                 // Kopfzeile + Abstand oben + Liste + Abstände + Fußzeile (+ Nutzungsleiste), Fenster ist max. 380 hoch
-                let extra: CGFloat = hasExplicitTask ? 116 : 0
+                let extra: CGFloat = hasStandaloneTask ? 118 : 0
                 let h = n.height + 10 + SessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8 + (48 - strip) + (strip == 0 ? 10 : 0)
                 base = CGSize(width: max(700, n.width + 480), height: min(h, 376))
             } else {
@@ -380,8 +384,8 @@ final class IslandModel: ObservableObject {
         case .gemini:
             let count = GeminiSessionStore.shared.sessions.count
             if count > 0 {
-                let hasExplicitTask = GeminiService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
-                let extra: CGFloat = hasExplicitTask ? 116 : 0
+                let hasTask = GeminiService.shared.current != nil
+                let extra: CGFloat = hasTask ? 118 : 0
                 let h = n.height + 10 + GeminiSessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8
                 base = CGSize(width: max(700, n.width + 480), height: min(h, 376))
             } else {
@@ -625,9 +629,10 @@ final class IslandModel: ObservableObject {
         if dx > half {
             t = secondary == .media ? .home : secondary?.tab // Blase rechts neben der Insel
         } else if k == .sessions || k == .claude {
-            t = abs(dx) > notchHalf ? .claude : nil         // Stern links, Punkte/Timer rechts
+            // Bei aktiver Claude-Pille öffnet Hover auf die ganze Pille direkt Claude (bei „Aus“ nur die Flügel)
+            t = (ClaudeService.shared.primaryMode != .off || abs(dx) > notchHalf) ? .claude : nil
         } else if k == .geminiSessions || k == .gemini {
-            t = abs(dx) > notchHalf ? .gemini : nil         // Gemini-Stern links, Punkte/Timer rechts
+            t = (GeminiService.shared.primaryMode != .off || abs(dx) > notchHalf) ? .gemini : nil
         } else if k == .media {
             t = abs(dx) > notchHalf ? .home : nil           // Cover links, Equalizer rechts
         } else {
@@ -711,8 +716,8 @@ final class IslandModel: ObservableObject {
 
     /// Normales Öffnen: Claude, wenn es gerade Haupt-Tab ist; sonst der zuletzt geöffnete Tab
     /// (war das Claude, geht es auf Start).
-    private func defaultTab() -> IslandTab {
-        // „Claude / Gemini als Haupt-Tab“: wartende Sessions zuerst, dann aktiv arbeitende Aufgaben/Sessions
+    func defaultTab() -> IslandTab {
+        // „Claude / Gemini als Haupt-Tab“: wartende Sessions zuerst, dann aktuell in der Notch sichtbare bzw. laufende Aufgaben
         let claude = ClaudeService.shared
         let gemini = GeminiService.shared
         let claudeBlocked = isVisible(.claude) && claude.primaryMode != .off
@@ -722,13 +727,19 @@ final class IslandModel: ObservableObject {
         if claudeBlocked { return .claude }
         if geminiBlocked { return .gemini }
 
+        // Zeigt die kompakte Notch gerade direkt Claude oder Gemini, beim Öffnen genau diesen Tab nach vorn holen
+        if case .compact(let k) = presentation {
+            if (k == .claude || k == .sessions), isVisible(.claude), claude.primaryMode != .off { return .claude }
+            if (k == .gemini || k == .geminiSessions), isVisible(.gemini), gemini.primaryMode != .off { return .gemini }
+        }
+
         if isVisible(.claude), claude.primaryMode != .off {
             let working = SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .working }
-            if claude.isPrimary || working { return .claude }
+            if claude.isPrimary || claude.current != nil || working { return .claude }
         }
         if isVisible(.gemini), gemini.primaryMode != .off {
             let working = GeminiSessionStore.shared.sessions.contains { GeminiSessionStore.shared.displayStatus($0) == .working }
-            if gemini.isPrimary || working { return .gemini }
+            if gemini.isPrimary || gemini.current != nil || working { return .gemini }
         }
         if let t = lastTab { return (t == .claude || t == .gemini) ? .home : t }
         if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"),

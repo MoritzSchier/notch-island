@@ -691,4 +691,59 @@ final class ClaudeSyncTests: XCTestCase {
         let updatedPerms = try XCTUnwrap(decision["updatedPermissions"] as? [[String: Any]])
         XCTAssertEqual(updatedPerms.count, 1, "bypassPermissions must be filtered out, addRules preserved")
     }
+
+    func testStandaloneClaudeDesktopTaskVisibilityAndImmediateForegroundTab() {
+        let now = Date()
+        let desktopTask = ClaudeTask(source: .desktop, title: "Claude Desktop Chat", state: .running, startedAt: now)
+        XCTAssertTrue(desktopTask.isBig, "Running Claude Desktop task must immediately qualify as primary (no 45s delay)")
+
+        // 1) Two idle Claude Code sessions in SessionStore + running Claude Desktop task -> MUST show standalone card!
+        var idleDesktopCode = ClaudeSession(
+            sessionId: "idle-code-1",
+            status: .done,
+            project: "SemesterPlaner",
+            cwd: "/tmp/sp",
+            startedAt: now.addingTimeInterval(-3600),
+            updatedAt: now.addingTimeInterval(-3000)
+        )
+        idleDesktopCode.entrypoint = "claude-desktop"
+        XCTAssertTrue(
+            ClaudeService.hasStandaloneTask(current: desktopTask, codeSessions: [idleDesktopCode], displayStatus: { _ in .ready }),
+            "Running Claude Desktop chat must NOT be hidden by idle Claude Code sessions"
+        )
+
+        // 2) Active Claude Code session INSIDE Claude Desktop -> already represented in SessionsPanel -> no duplicate banner
+        var activeDesktopCode = idleDesktopCode
+        activeDesktopCode.status = .working
+        XCTAssertFalse(
+            ClaudeService.hasStandaloneTask(current: desktopTask, codeSessions: [activeDesktopCode], displayStatus: { $0.status }),
+            "Active claude-desktop Code session already represents this run in SessionsPanel"
+        )
+
+        // 3) Active Claude Code session in Terminal (`cli`) + simultaneous Claude Desktop chat -> MUST show BOTH!
+        var activeTerminalCode = activeDesktopCode
+        activeTerminalCode.entrypoint = "cli"
+        XCTAssertTrue(
+            ClaudeService.hasStandaloneTask(current: desktopTask, codeSessions: [activeTerminalCode], displayStatus: { $0.status }),
+            "Terminal Claude Code session must not hide a simultaneous Claude Desktop chat"
+        )
+
+        // 4) Foreground tab: while Claude Desktop is running (even 0s after start), defaultTab() must select `.claude`
+        let claude = ClaudeService.shared
+        let model = IslandModel.shared
+        let savedPrimary = UserDefaults.standard.string(forKey: Prefs.claudePrimary)
+        let savedHidden = model.hiddenTabs
+        defer {
+            claude.finish(.done, silent: true)
+            if let savedPrimary { UserDefaults.standard.set(savedPrimary, forKey: Prefs.claudePrimary) }
+            else { UserDefaults.standard.removeObject(forKey: Prefs.claudePrimary) }
+            model.hiddenTabs = savedHidden
+            model.collapse()
+        }
+        model.hiddenTabs.remove(.claude)
+        claude.primaryMode = .auto
+        claude.handleExternal(["source": "desktop", "state": "running", "title": "Live Desktop Chat"])
+        XCTAssertTrue(claude.isPrimary)
+        XCTAssertEqual(model.defaultTab(), .claude, "Opening island while Claude is running must bring Claude tab to foreground")
+    }
 }

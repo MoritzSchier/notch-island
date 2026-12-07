@@ -569,9 +569,10 @@ if args.contains("--hook"), args.contains("antigravity-permission") {
         writeAtomicJSON(prev, to: file)
     }
 
-    // Normale Sandbox-Befehle: keine eigene Entscheidung – Antigravity entscheidet wie gewohnt
+    // Normale Sandbox-Befehle: Antigravity verlangt in PreToolUse immer das Pflichtfeld `decision`
+    // (ein leeres `{}` wertet Antigravity als Ablehnung!).
     guard bypass else {
-        emit([:])
+        emit(["decision": "allow"])
         exit(0)
     }
 
@@ -594,13 +595,9 @@ if args.contains("--hook"), args.contains("antigravity-permission") {
         "cwd": cwd,
         "suggestions": suggestions,
     ]
-    // Keine Antwort (App läuft nicht / Zeit um) → keine eigene Entscheidung, das Tool fragt wie gewohnt selbst.
-    // „Im Terminal“ / „In Antigravity“ → ausdrücklich dort nachfragen lassen.
-    guard let raw = waitForNotch(kind: "permission", request: req) else {
-        emit([:])
-        exit(0)
-    }
-    guard let decision = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+    // Keine Antwort (App läuft nicht / Zeit um) oder „In Antigravity“ → ausdrücklich in Antigravity nachfragen lassen.
+    guard let raw = waitForNotch(kind: "permission", request: req),
+          let decision = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
           ["allow", "always", "deny"].contains(decision)
     else {
         emit(["decision": "ask"])
@@ -817,13 +814,9 @@ if args.contains("--hook"), args.contains("gemini-cli-permission") {
         "cwd": cwd,
         "suggestions": suggestions,
     ]
-    // Keine Antwort (App läuft nicht / Zeit um) → keine eigene Entscheidung, das Tool fragt wie gewohnt selbst.
-    // „Im Terminal“ / „In Antigravity“ → ausdrücklich dort nachfragen lassen.
-    guard let raw = waitForNotch(kind: "permission", request: req) else {
-        emit([:])
-        exit(0)
-    }
-    guard let decision = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+    // Keine Antwort (App läuft nicht / Zeit um) oder „Im Terminal“ → ausdrücklich im Terminal nachfragen lassen.
+    guard let raw = waitForNotch(kind: "permission", request: req),
+          let decision = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
           ["allow", "always", "deny"].contains(decision)
     else {
         emit(["decision": "ask"])

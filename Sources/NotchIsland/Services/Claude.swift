@@ -40,9 +40,9 @@ struct ClaudeTask: Identifiable, Equatable {
         return e * (1 - p) / p
     }
 
-    /// Große Aufgabe? Dann darf Claude im Modus "Automatisch" zum Haupt-Tab werden.
+    /// Aktive Aufgabe? Im Modus „Bei großen Aufgaben“ wird Claude (bzw. Gemini) sofort zum Haupt-Tab, solange gearbeitet wird.
     var isBig: Bool {
-        source != .desktop || !steps.isEmpty || Date().timeIntervalSince(startedAt) > 45
+        state == .running || state == .waiting
     }
 }
 
@@ -149,7 +149,9 @@ final class ClaudeService: ObservableObject {
             DispatchQueue.main.async {
                 self.polling = false
                 // Eine offene Erlaubnis oder Rückfrage zählt als "wartet" – nicht als fertig
-                self.applyDetection(r.generating || !r.questions.isEmpty || !r.permissions.isEmpty, complete: r.complete, visited: r.visited)
+                let activeTitle = r.windows.first(where: { $0.generating || $0.waiting })?.title
+                self.applyDetection(r.generating || !r.questions.isEmpty || !r.permissions.isEmpty,
+                                    complete: r.complete, visited: r.visited, windowTitle: activeTitle)
                 self.updateDesktopSessions(r.windows)
                 self.lastAXPrompts = r.permissions + r.questions
                 self.applyPrompts(self.lastAXPrompts)
@@ -165,7 +167,24 @@ final class ClaudeService: ObservableObject {
     private var incompleteSince: Date?
     static let unreadableTimeout: TimeInterval = 180
 
-    private func applyDetection(_ generating: Bool, complete: Bool, visited: Int) {
+    /// Zeigt an, ob `current` eine eigenständige Aufgabe ist (Claude Desktop Chat/Cowork, MCP oder Vorschau),
+    /// die nicht bereits als aktive `claude-desktop`-Session im `SessionStore` läuft.
+    static func hasStandaloneTask(
+        current: ClaudeTask?,
+        codeSessions: [ClaudeSession],
+        displayStatus: (ClaudeSession) -> SessionStatus
+    ) -> Bool {
+        guard let t = current else { return false }
+        if t.source != .desktop || !t.steps.isEmpty { return true }
+        let desktopCodeActive = codeSessions.contains { s in
+            guard s.entrypoint == "claude-desktop" else { return false }
+            let st = displayStatus(s)
+            return st == .working || st == .blocked
+        }
+        return !desktopCodeActive
+    }
+
+    private func applyDetection(_ generating: Bool, complete: Bool, visited: Int, windowTitle: String? = nil) {
         if generating {
             if let m = missingSince {
                 DevBridge.log("Stopp-Knopf wieder da nach \(String(format: "%.1f", Date().timeIntervalSince(m))) s, Antwort läuft weiter")
@@ -173,8 +192,14 @@ final class ClaudeService: ObservableObject {
             negatives = 0
             missingSince = nil
             incompleteSince = nil
+            let cleanTitle = windowTitle.flatMap { t -> String? in
+                let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (trimmed.isEmpty || trimmed == "Claude") ? nil : trimmed
+            }
             if current == nil {
-                current = ClaudeTask(source: .desktop, title: tr("Claude denkt nach …"), state: .running)
+                current = ClaudeTask(source: .desktop, title: cleanTitle ?? tr("Claude denkt nach …"), state: .running)
+            } else if current?.source == .desktop, let cleanTitle, current?.title == tr("Claude denkt nach …") {
+                current?.title = cleanTitle
             }
         } else if current?.source == .desktop {
             // Unvollständiger Scan (Zeitlimit, sehr langer Chat) beweist nicht, dass der Knopf weg ist

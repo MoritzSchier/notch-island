@@ -9,18 +9,33 @@ struct ClaudeTabView: View {
         VStack(alignment: .leading, spacing: 10) {
             // Mehrere Claude-Desktop-Fenster? Dann rechts die Übersicht dieser Sitzungen.
             let showDesktop = claude.visibleSessions.count > 1 || (claude.visibleSessions.count == 1 && claude.current?.steps.isEmpty != false)
+            let showStandalone = ClaudeService.hasStandaloneTask(
+                current: claude.current,
+                codeSessions: sessions.sessions,
+                displayStatus: { sessions.displayStatus($0) }
+            )
             if !sessions.sessions.isEmpty {
-                if let t = claude.current, t.source != .desktop || !t.steps.isEmpty {
-                    HStack(alignment: .top, spacing: 14) {
-                        ClaudeTaskCard(task: t).frame(maxWidth: .infinity)
-                        ClaudeStepsView(task: t).frame(width: 240)
+                if showStandalone, let t = claude.current {
+                    HStack(alignment: .top, spacing: 12) {
+                        ClaudeTaskCard(task: t, compact: true)
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture { if t.source == .desktop { claude.focusChat() } }
+                        if !t.steps.isEmpty {
+                            ClaudeStepsView(task: t).frame(width: 240)
+                        } else if claude.visibleSessions.count > 1 {
+                            DesktopSessionsView().frame(width: 240)
+                        }
                     }
-                    .frame(height: 106)
+                    .frame(height: 108)
                 }
                 SessionsPanel().frame(maxHeight: .infinity)
             } else if let t = claude.current {
                 HStack(alignment: .top, spacing: 14) {
-                    ClaudeTaskCard(task: t).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ClaudeTaskCard(task: t)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture { if t.source == .desktop { claude.focusChat() } }
                     if showDesktop && t.steps.isEmpty {
                         DesktopSessionsView().frame(width: 270)
                     } else {
@@ -49,50 +64,62 @@ struct ClaudeTabView: View {
 
 struct ClaudeTaskCard: View {
     let task: ClaudeTask
+    var compact: Bool = false
 
     var body: some View {
-        Card(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 11) {
+        Card(padding: compact ? 10 : 14) {
+            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+                HStack(spacing: compact ? 9 : 11) {
                     ZStack {
                         if let p = task.effectiveProgress {
-                            ProgressRing(progress: p, color: .claude, lineWidth: 3.5).frame(width: 38, height: 38)
+                            ProgressRing(progress: p, color: .claude, lineWidth: compact ? 3 : 3.5)
+                                .frame(width: compact ? 30 : 38, height: compact ? 30 : 38)
                         } else {
-                            Circle().stroke(Color.claude.opacity(0.25), lineWidth: 3.5).frame(width: 38, height: 38)
+                            Circle().stroke(Color.claude.opacity(0.25), lineWidth: compact ? 3 : 3.5)
+                                .frame(width: compact ? 30 : 38, height: compact ? 30 : 38)
                         }
-                        ClaudeGlyph(size: 15, spinning: task.state == .running)
+                        ClaudeGlyph(size: compact ? 13 : 15, spinning: task.state == .running)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(task.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        Text(task.title).font(.system(size: compact ? 13.5 : 15, weight: .semibold)).lineLimit(1)
                         Text(task.state == .waiting ? tr("Wartet auf deine Antwort") : sourceText)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: compact ? 10.5 : 11.5, weight: .medium))
                             .foregroundStyle(task.state == .waiting ? Color.yellow : Color.claude)
                     }
                     Spacer(minLength: 0)
+                    if compact {
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            Text(formatDuration(ctx.date.timeIntervalSince(task.startedAt)))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.claude)
+                        }
+                    }
                 }
                 if let d = task.detail {
                     Text(d)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: compact ? 11.5 : 12.5))
                         .foregroundStyle(Color.white.opacity(0.8))
-                        .lineLimit(2)
+                        .lineLimit(compact ? 1 : 2)
                         .contentTransition(.opacity)
                         .animation(.easeInOut(duration: 0.25), value: d)
                 }
                 Spacer(minLength: 0)
                 if let p = task.effectiveProgress {
-                    ProgressBar(progress: p, color: .claude, height: 7)
+                    ProgressBar(progress: p, color: .claude, height: compact ? 5 : 7)
                 } else {
-                    IndeterminateBar(color: .claude, height: 7)
+                    IndeterminateBar(color: .claude, height: compact ? 5 : 7)
                 }
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    HStack(spacing: 14) {
-                        stat(tr("Dauer"), formatDuration(ctx.date.timeIntervalSince(task.startedAt)))
-                        if let p = task.effectiveProgress { stat(tr("Fortschritt"), tr("\(Int((p * 100).rounded())) %")) }
-                        if !task.steps.isEmpty, let c = task.currentStep {
-                            stat(tr("Schritt"), "\(min(c + 1, task.steps.count)) / \(task.steps.count)")
+                if !compact {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        HStack(spacing: 14) {
+                            stat(tr("Dauer"), formatDuration(ctx.date.timeIntervalSince(task.startedAt)))
+                            if let p = task.effectiveProgress { stat(tr("Fortschritt"), tr("\(Int((p * 100).rounded())) %")) }
+                            if !task.steps.isEmpty, let c = task.currentStep {
+                                stat(tr("Schritt"), "\(min(c + 1, task.steps.count)) / \(task.steps.count)")
+                            }
+                            if let r = task.remaining(at: ctx.date) { stat(tr("Noch ca."), formatDuration(r)) }
+                            Spacer(minLength: 0)
                         }
-                        if let r = task.remaining(at: ctx.date) { stat(tr("Noch ca."), formatDuration(r)) }
-                        Spacer(minLength: 0)
                     }
                 }
             }
