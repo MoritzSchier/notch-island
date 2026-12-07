@@ -119,6 +119,7 @@ struct ClaudeTaskCard: View {
 /// Schritte (falls Claude welche gemeldet hat) oder das Protokoll der letzten Meldungen.
 struct ClaudeStepsView: View {
     let task: ClaudeTask
+    var accent: Color = .claude
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -168,7 +169,7 @@ struct ClaudeStepsView: View {
                 if done {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 } else if active {
-                    ProgressView().controlSize(.mini).tint(Color.claude)
+                    ProgressView().controlSize(.mini).tint(accent)
                 } else {
                     Image(systemName: "circle").foregroundStyle(Color.white.opacity(0.3))
                 }
@@ -183,7 +184,7 @@ struct ClaudeStepsView: View {
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 7)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(active ? Color.claude.opacity(0.16) : .clear))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(active ? accent.opacity(0.16) : .clear))
     }
 }
 

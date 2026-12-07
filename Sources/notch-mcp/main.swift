@@ -1,12 +1,67 @@
 import Foundation
 
-// notch-mcp – kleine Brücke zwischen Claude und der Notch-Island-App.
-//   • ohne Argumente: MCP-Server (stdio) für Claude Desktop
-//   • --install-claude: trägt sich in die Claude-Desktop-Konfiguration ein
-//   • --hook <running|waiting|done>: für Claude-Code-Hooks
+// notch-mcp – kleine Brücke zwischen Claude / Gemini / Antigravity und der Notch-Island-App.
+//   • ohne Argumente (oder --provider gemini): MCP-Server (stdio)
+//   • --install-claude / --install-claude-code: verbindet Claude Desktop bzw. Claude Code
+//   • --install-antigravity / --install-gemini-cli: verbindet Antigravity bzw. Gemini CLI
+//   • --hook <…>: für Claude-Code-, Antigravity- und Gemini-CLI-Hooks
 //   • --send '<json>': schickt eine beliebige Meldung an die App
 
 let noteName = Notification.Name("notchisland.activity")
+
+/// Nächsthöherer Elternprozess oberhalb kurzlebiger Shell-Wrapper (`/bin/sh -c`), damit die App
+/// prüfen kann, ob das Terminal bzw. der CLI-Prozess noch lebt, und ihn nach vorn holen kann.
+func callerProcessPid() -> Int {
+    func parentPid(of pid: Int) -> Int? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, Int32(pid)]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let ppid = Int(info.kp_eproc.e_ppid)
+        return ppid > 1 ? ppid : nil
+    }
+    func procName(of pid: Int) -> String {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, Int32(pid)]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return "" }
+        return withUnsafePointer(to: &info.kp_proc.p_comm) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN)) { String(cString: $0) }
+        }
+    }
+    let ppid = Int(getppid())
+    guard ppid > 1 else { return Int(getpid()) }
+    let name = procName(of: ppid)
+    if ["sh", "bash", "zsh", "dash"].contains(name), let grand = parentPid(of: ppid) {
+        return grand
+    }
+    return ppid
+}
+
+func flattenSingleLine(_ raw: String, limit: Int = 240) -> String? {
+    let flat = raw
+        .replacingOccurrences(of: "\r", with: " ")
+        .replacingOccurrences(of: "\n", with: " ")
+        .replacingOccurrences(of: "\t", with: " ")
+        .split(separator: " ", omittingEmptySubsequences: true)
+        .joined(separator: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    return flat.isEmpty ? nil : String(flat.prefix(limit))
+}
+
+func describeToolCall(name: String, args: [String: Any]) -> String {
+    var arg = ""
+    for key in ["toolSummary", "description", "CommandLine", "command", "Path", "file_path", "path", "query", "pattern", "url", "Role", "Prompt", "prompt"] {
+        if let v = args[key] as? String, !v.isEmpty { arg = v; break }
+    }
+    for pathKey in ["Path", "file_path", "path"] {
+        if let p = args[pathKey] as? String, !p.isEmpty { arg = (p as NSString).lastPathComponent; break }
+    }
+    if let flat = flattenSingleLine(arg, limit: 70) {
+        return "\(name) · \(flat)"
+    }
+    return name
+}
 
 func post(_ dict: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: dict),
@@ -110,6 +165,154 @@ if args.contains("--install-claude-code") {
     }
 }
 
+// MARK: Antigravity einrichten (~/.gemini/config/hooks.json + mcp_config.json)
+
+if args.contains("--install-antigravity") {
+    let exe = URL(fileURLWithPath: args[0]).standardizedFileURL.resolvingSymlinksInPath().path
+    let cmd = exe.replacingOccurrences(of: " ", with: "\\ ")
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let hooksURL = ProcessInfo.processInfo.environment["NOTCH_ANTIGRAVITY_HOOKS"].map { URL(fileURLWithPath: $0) }
+        ?? home.appendingPathComponent(".gemini/config/hooks.json")
+    let mcpURL = ProcessInfo.processInfo.environment["NOTCH_ANTIGRAVITY_MCP"].map { URL(fileURLWithPath: $0) }
+        ?? home.appendingPathComponent(".gemini/config/mcp_config.json")
+
+    try? FileManager.default.createDirectory(at: hooksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: mcpURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+    // 1) MCP-Server eintragen
+    var mcpCfg: [String: Any] = [:]
+    if let raw = try? Data(contentsOf: mcpURL), !raw.isEmpty {
+        guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+            print("FEHLER: \(mcpURL.path) ist kein gültiges JSON.")
+            exit(1)
+        }
+        mcpCfg = obj
+        try? raw.write(to: mcpURL.appendingPathExtension("backup"))
+    }
+    var servers = mcpCfg["mcpServers"] as? [String: Any] ?? [:]
+    servers["notch-island"] = ["command": exe, "args": ["--provider", "gemini"]]
+    mcpCfg["mcpServers"] = servers
+
+    // 2) Lifecycle-Hooks eintragen
+    var hooksCfg: [String: Any] = [:]
+    if let raw = try? Data(contentsOf: hooksURL), !raw.isEmpty {
+        guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+            print("FEHLER: \(hooksURL.path) ist kein gültiges JSON.")
+            exit(1)
+        }
+        hooksCfg = obj
+        try? raw.write(to: hooksURL.appendingPathExtension("backup"))
+    }
+    hooksCfg["notch-island"] = [
+        "enabled": true,
+        "SessionStart": [
+            ["type": "command", "command": "\(cmd) --hook antigravity SessionStart", "timeout": 5],
+        ],
+        "PreInvocation": [
+            ["type": "command", "command": "\(cmd) --hook antigravity PreInvocation", "timeout": 5],
+        ],
+        "PreToolUse": [
+            [
+                "matcher": "ask_question",
+                "hooks": [["type": "command", "command": "\(cmd) --hook antigravity-question", "timeout": 600]],
+            ],
+            [
+                "matcher": "run_command",
+                "hooks": [["type": "command", "command": "\(cmd) --hook antigravity-permission", "timeout": 600]],
+            ],
+        ],
+        "PostToolUse": [
+            [
+                "matcher": ".*",
+                "hooks": [["type": "command", "command": "\(cmd) --hook antigravity PostToolUse", "timeout": 5]],
+            ],
+        ],
+        "Stop": [
+            ["type": "command", "command": "\(cmd) --hook antigravity Stop", "timeout": 5],
+        ],
+    ] as [String: Any]
+
+    do {
+        let mcpOut = try JSONSerialization.data(withJSONObject: mcpCfg, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try mcpOut.write(to: mcpURL, options: .atomic)
+        let hooksOut = try JSONSerialization.data(withJSONObject: hooksCfg, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try hooksOut.write(to: hooksURL, options: .atomic)
+        print("✓ Antigravity verbunden: \(hooksURL.path)")
+        exit(0)
+    } catch {
+        print("FEHLER beim Schreiben: \(error)")
+        exit(1)
+    }
+}
+
+// MARK: Gemini CLI einrichten (~/.gemini/settings.json)
+
+if args.contains("--install-gemini-cli") {
+    let exe = URL(fileURLWithPath: args[0]).standardizedFileURL.resolvingSymlinksInPath().path
+    let cmd = exe.replacingOccurrences(of: " ", with: "\\ ")
+    let url = ProcessInfo.processInfo.environment["NOTCH_GEMINI_SETTINGS"].map { URL(fileURLWithPath: $0) }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/settings.json")
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+    var cfg: [String: Any] = [:]
+    if let raw = try? Data(contentsOf: url), !raw.isEmpty {
+        guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+            print("FEHLER: \(url.path) ist kein gültiges JSON.")
+            exit(1)
+        }
+        cfg = obj
+        try? raw.write(to: url.appendingPathExtension("backup"))
+    }
+
+    var servers = cfg["mcpServers"] as? [String: Any] ?? [:]
+    servers["notch-island"] = ["command": exe, "args": ["--provider", "gemini"]]
+    cfg["mcpServers"] = servers
+
+    var hooks = cfg["hooks"] as? [String: Any] ?? [:]
+    let geminiEvents = ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool", "Notification", "AfterAgent", "SessionEnd"]
+    for event in geminiEvents {
+        var list = hooks[event] as? [[String: Any]] ?? []
+        list = list.filter { group in
+            let hs = group["hooks"] as? [[String: Any]] ?? []
+            return !hs.contains { ($0["command"] as? String ?? "").contains("notch-mcp") }
+        }
+        if list.isEmpty { hooks.removeValue(forKey: event) } else { hooks[event] = list }
+    }
+
+    // In Gemini CLI sind Hook-Timeouts in Millisekunden angegeben (5000 = 5 s, 600000 = 10 Min).
+    let wanted: [(String, String, Int, String)] = [
+        ("SessionStart", "gemini-cli SessionStart", 5_000, "*"),
+        ("BeforeAgent", "gemini-cli BeforeAgent", 5_000, "*"),
+        ("BeforeTool", "gemini-cli-permission", 600_000, "run_shell_command|write_file|replace"),
+        ("AfterTool", "gemini-cli AfterTool", 5_000, "*"),
+        ("Notification", "gemini-cli Notification", 5_000, "*"),
+        ("AfterAgent", "gemini-cli AfterAgent", 5_000, "*"),
+        ("SessionEnd", "gemini-cli SessionEnd", 5_000, "*"),
+    ]
+    for (event, arg, timeoutMs, matcher) in wanted {
+        var list = hooks[event] as? [[String: Any]] ?? []
+        let h: [String: Any] = [
+            "name": "notch-island-\(event.lowercased())",
+            "type": "command",
+            "command": "\(cmd) --hook \(arg)",
+            "timeout": timeoutMs,
+        ]
+        list.append(["matcher": matcher, "hooks": [h]])
+        hooks[event] = list
+    }
+    cfg["hooks"] = hooks
+
+    do {
+        let out = try JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try out.write(to: url, options: .atomic)
+        print("✓ Gemini CLI verbunden: \(url.path)")
+        exit(0)
+    } catch {
+        print("FEHLER beim Schreiben: \(error)")
+        exit(1)
+    }
+}
+
 // MARK: Claude-Code-Hooks
 //
 // Beide Hooks halten die Anfrage im Terminal zurück, bis in der Notch geantwortet wird.
@@ -138,23 +341,24 @@ func waitForNotch(kind: String, request: [String: Any]) -> Data? {
     let seenURL = hookDir.appendingPathComponent("seen-\(id)")
     var req = request
     req["pid"] = Int(getpid())
+    let provider = (request["provider"] as? String) ?? "claude"
     guard let data = try? JSONSerialization.data(withJSONObject: req) else { return nil }
     FileManager.default.createFile(atPath: reqURL.path, contents: data, attributes: [.posixPermissions: 0o600])
     defer {
         for u in [reqURL, ansURL, seenURL] { try? FileManager.default.removeItem(at: u) }
     }
-    post(["kind": kind, "id": id])
+    post(["kind": kind, "id": id, "provider": provider])
     var answer: Data?
     let start = Date()
     let deadline = start.addingTimeInterval(590)
     while answer == nil && Date() < deadline {
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         if let d = try? Data(contentsOf: ansURL), !d.isEmpty { answer = d; break }
-        // App läuft nicht oder hat die Anfrage nicht angenommen → sofort ans Terminal
+        // App läuft nicht oder hat die Anfrage nicht angenommen → sofort ans Terminal / an die App zurück
         if Date().timeIntervalSince(start) > 3 && !FileManager.default.fileExists(atPath: seenURL.path) { break }
     }
     if answer == nil {
-        post(["kind": "permission_cancel", "id": id])
+        post(["kind": "permission_cancel", "id": id, "provider": provider])
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
     }
     return answer
@@ -305,6 +509,421 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
     exit(0)
 }
 
+// MARK: Gemini- & Antigravity-Hooks (~/.gemini/notch/sessions/<id>.json)
+
+func geminiSessionsDir() -> URL {
+    if let custom = ProcessInfo.processInfo.environment["NOTCH_GEMINI_SESSIONS_DIR"], !custom.isEmpty {
+        return URL(fileURLWithPath: custom)
+    }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/notch/sessions")
+}
+
+func writeAtomicJSON(_ record: [String: Any], to file: URL) {
+    let dir = file.deletingLastPathComponent()
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    guard let data = try? JSONSerialization.data(withJSONObject: record) else { return }
+    let tmp = file.appendingPathExtension("tmp")
+    if FileManager.default.createFile(atPath: tmp.path, contents: data) {
+        _ = rename(tmp.path, file.path)
+    }
+}
+
+func isoTimestampNow() -> String {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f.string(from: Date())
+}
+
+// Antigravity PreToolUse für run_command: fragt nur bei BypassSandbox=true in der Notch
+if args.contains("--hook"), args.contains("antigravity-permission") {
+    let input = readHookInput()
+    let rawId = (input["conversationId"] as? String) ?? ""
+    let tc = input["toolCall"] as? [String: Any] ?? [:]
+    let toolName = tc["name"] as? String ?? "run_command"
+    let toolArgs = tc["args"] as? [String: Any] ?? [:]
+    let cmdLine = (toolArgs["CommandLine"] as? String) ?? ""
+    let summary = (toolArgs["toolSummary"] as? String) ?? ""
+    let bypass = (toolArgs["BypassSandbox"] as? Bool) == true
+    let cwd = (input["cwd"] as? String)
+        ?? ((input["workspacePaths"] as? [String])?.first)
+        ?? FileManager.default.currentDirectoryPath
+
+    var approvedPrefixes: [String] = []
+    if rawId.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil {
+        let sessionId = "agy-" + rawId
+        let file = geminiSessionsDir().appendingPathComponent(sessionId + ".json")
+        var prev = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        approvedPrefixes = prev["approvedPrefixes"] as? [String] ?? []
+        let stamp = isoTimestampNow()
+        prev["sessionId"] = sessionId
+        prev["kind"] = "antigravity"
+        prev["status"] = prev["status"] as? String ?? "working"
+        prev["cwd"] = cwd
+        prev["project"] = (cwd as NSString).lastPathComponent.isEmpty ? "Antigravity" : (cwd as NSString).lastPathComponent
+        prev["startedAt"] = prev["startedAt"] as? String ?? stamp
+        prev["updatedAt"] = stamp
+        prev["pid"] = callerProcessPid()
+        prev["tool"] = describeToolCall(name: toolName, args: toolArgs)
+        if let tp = input["transcriptPath"] as? String, !tp.isEmpty { prev["transcriptPath"] = tp }
+        if let lu = (input["lastUserInput"] as? String).flatMap({ flattenSingleLine($0) }) { prev["prompt"] = lu }
+        writeAtomicJSON(prev, to: file)
+    }
+
+    // Normale Sandbox-Befehle: keine eigene Entscheidung – Antigravity entscheidet wie gewohnt
+    guard bypass else {
+        emit([:])
+        exit(0)
+    }
+
+    let prefix = cmdLine.split(separator: " ").prefix(2).joined(separator: " ")
+    if !prefix.isEmpty, approvedPrefixes.contains(prefix) {
+        emit(["decision": "allow"])
+        exit(0)
+    }
+
+    let suggestions: [[String: Any]] = prefix.isEmpty ? [] : [
+        ["type": "addRules", "rules": [["toolName": "command", "ruleContent": "\(prefix)*"]]],
+    ]
+    let req: [String: Any] = [
+        "provider": "gemini",
+        "handbackLabel": "In Antigravity",
+        "tool": toolName,
+        "detail": String(cmdLine.prefix(400)),
+        "description": summary,
+        "sessionId": rawId.isEmpty ? "" : "agy-" + rawId,
+        "cwd": cwd,
+        "suggestions": suggestions,
+    ]
+    // Keine Antwort (App läuft nicht / Zeit um) → keine eigene Entscheidung, das Tool fragt wie gewohnt selbst.
+    // „Im Terminal“ / „In Antigravity“ → ausdrücklich dort nachfragen lassen.
+    guard let raw = waitForNotch(kind: "permission", request: req) else {
+        emit([:])
+        exit(0)
+    }
+    guard let decision = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          ["allow", "always", "deny"].contains(decision)
+    else {
+        emit(["decision": "ask"])
+        exit(0)
+    }
+
+    if decision == "deny" {
+        emit(["decision": "deny", "reason": "In Notch Island abgelehnt"])
+    } else if decision == "always", !prefix.isEmpty {
+        if rawId.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil {
+            let file = geminiSessionsDir().appendingPathComponent("agy-\(rawId).json")
+            if var prev = (try? Data(contentsOf: file)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
+                var list = prev["approvedPrefixes"] as? [String] ?? []
+                if !list.contains(prefix) { list.append(prefix) }
+                prev["approvedPrefixes"] = list
+                writeAtomicJSON(prev, to: file)
+            }
+        }
+        emit(["decision": "allow", "permissionOverrides": ["command(\(prefix))"]])
+    } else {
+        emit(["decision": "allow"])
+    }
+    exit(0)
+}
+
+// Antigravity PreToolUse für ask_question: Multiple-Choice- und Freitext-Fragen in der Notch beantworten
+if args.contains("--hook"), args.contains("antigravity-question") {
+    let input = readHookInput()
+    let rawId = (input["conversationId"] as? String) ?? ""
+    let tc = input["toolCall"] as? [String: Any] ?? [:]
+    let toolArgs = tc["args"] as? [String: Any] ?? [:]
+    let rawQuestions = toolArgs["questions"] as? [[String: Any]] ?? []
+    guard !rawQuestions.isEmpty else {
+        emit(["decision": "allow"])
+        exit(0)
+    }
+    let mappedQuestions: [[String: Any]] = rawQuestions.compactMap { q in
+        guard let text = q["question"] as? String else { return nil }
+        let opts: [[String: Any]] = (q["options"] as? [Any] ?? []).compactMap { item in
+            if let s = item as? String { return ["label": s, "description": ""] }
+            if let d = item as? [String: Any], let l = d["label"] as? String {
+                return ["label": l, "description": d["description"] as? String ?? ""]
+            }
+            return nil
+        }
+        return [
+            "question": text,
+            "header": q["header"] as? String ?? "",
+            "multiSelect": (q["is_multi_select"] as? Bool) ?? (q["multiSelect"] as? Bool) ?? false,
+            "options": opts,
+        ]
+    }
+    guard !mappedQuestions.isEmpty else {
+        emit(["decision": "allow"])
+        exit(0)
+    }
+    let cwd = (input["cwd"] as? String)
+        ?? ((input["workspacePaths"] as? [String])?.first)
+        ?? FileManager.default.currentDirectoryPath
+    let req: [String: Any] = [
+        "provider": "gemini",
+        "handbackLabel": "In Antigravity",
+        "questions": mappedQuestions,
+        "sessionId": rawId.isEmpty ? "" : "agy-" + rawId,
+        "cwd": cwd,
+    ]
+    guard let raw = waitForNotch(kind: "question", request: req),
+          let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+          let answers = obj["answers"] as? [String: String], !answers.isEmpty
+    else {
+        emit(["decision": "allow"])
+        exit(0)
+    }
+    let lines = mappedQuestions.compactMap { q -> String? in
+        guard let text = q["question"] as? String, let ans = answers[text] else { return nil }
+        return "- \(text): \(ans)"
+    }
+    emit([
+        "decision": "deny",
+        "reason": "User answered directly in Notch Island (no need to re-ask):\n" + lines.joined(separator: "\n"),
+    ])
+    exit(0)
+}
+
+// Antigravity Lifecycle-Hooks: SessionStart, PreInvocation, PostToolUse, Stop
+if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "antigravity" {
+    let input = readHookInput()
+    let event = args.count > i + 2 ? args[i + 2] : (input["hookEventName"] as? String ?? "")
+    let rawId = (input["conversationId"] as? String) ?? ""
+    guard rawId.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else {
+        emit(event == "Stop" ? ["decision": "allow"] : [:])
+        exit(0)
+    }
+    let sessionId = "agy-" + rawId
+    let file = geminiSessionsDir().appendingPathComponent(sessionId + ".json")
+    let prev = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    let cwd = (input["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ?? ((input["workspacePaths"] as? [String])?.first)
+        ?? (prev["cwd"] as? String)
+        ?? ""
+    let projectName: String = {
+        let base = (cwd as NSString).lastPathComponent
+        return base.isEmpty ? "Antigravity" : base
+    }()
+    let stamp = isoTimestampNow()
+    var status = prev["status"] as? String ?? "ready"
+    var prompt = prev["prompt"] as? String
+    var tool = prev["tool"] as? String
+    var message: String?
+
+    if let lu = (input["lastUserInput"] as? String).flatMap({ flattenSingleLine($0) }) {
+        prompt = lu
+    }
+
+    switch event {
+    case "SessionStart":
+        status = "ready"
+        tool = nil
+    case "PreInvocation":
+        status = "working"
+    case "PostToolUse":
+        status = "working"
+        if let tc = input["toolCall"] as? [String: Any], let name = tc["name"] as? String {
+            tool = describeToolCall(name: name, args: tc["args"] as? [String: Any] ?? [:])
+        }
+    case "Stop":
+        let reason = (input["terminationReason"] as? String ?? "NO_TOOL_CALL").uppercased()
+        tool = nil
+        if reason == "USER_CANCELED" {
+            status = "ready"
+        } else if ["ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"].contains(reason) {
+            status = "blocked"
+            let errText = (input["error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            message = errText.isEmpty ? reason : String(errText.prefix(200))
+        } else {
+            status = "done"
+        }
+    default:
+        break
+    }
+
+    var record: [String: Any] = [
+        "sessionId": sessionId,
+        "kind": "antigravity",
+        "status": status,
+        "project": projectName,
+        "cwd": cwd,
+        "startedAt": prev["startedAt"] as? String ?? stamp,
+        "updatedAt": stamp,
+        "pid": callerProcessPid(),
+    ]
+    if let prompt, !prompt.isEmpty { record["prompt"] = prompt }
+    if let tool, !tool.isEmpty { record["tool"] = tool }
+    if let tp = (input["transcriptPath"] as? String) ?? (prev["transcriptPath"] as? String), !tp.isEmpty {
+        record["transcriptPath"] = tp
+    }
+    if let approved = prev["approvedPrefixes"] as? [String], !approved.isEmpty {
+        record["approvedPrefixes"] = approved
+    }
+    if status == "blocked", let m = message ?? (prev["message"] as? String), !m.isEmpty {
+        record["message"] = m
+    }
+    writeAtomicJSON(record, to: file)
+    emit(event == "Stop" ? ["decision": "allow"] : [:])
+    exit(0)
+}
+
+// Gemini CLI BeforeTool: Freigaben für Shell- und Schreib-Werkzeuge in der Notch
+if args.contains("--hook"), args.contains("gemini-cli-permission") {
+    let input = readHookInput()
+    let rawId = (input["session_id"] as? String) ?? (input["sessionId"] as? String) ?? ""
+    let toolName = (input["tool_name"] as? String) ?? (input["toolName"] as? String) ?? "Tool"
+    let ti = (input["tool_input"] as? [String: Any]) ?? (input["toolInput"] as? [String: Any]) ?? [:]
+    let cwd = (input["cwd"] as? String) ?? FileManager.default.currentDirectoryPath
+
+    var approvedRules: [String] = []
+    let cleanId = rawId.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil ? "gcli-" + rawId : ""
+    if !cleanId.isEmpty {
+        let file = geminiSessionsDir().appendingPathComponent(cleanId + ".json")
+        var prev = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        approvedRules = prev["approvedRules"] as? [String] ?? []
+        let stamp = isoTimestampNow()
+        prev["sessionId"] = cleanId
+        prev["kind"] = "cli"
+        prev["status"] = "working"
+        prev["cwd"] = cwd
+        prev["project"] = (cwd as NSString).lastPathComponent.isEmpty ? "Gemini CLI" : (cwd as NSString).lastPathComponent
+        prev["startedAt"] = prev["startedAt"] as? String ?? stamp
+        prev["updatedAt"] = stamp
+        prev["pid"] = callerProcessPid()
+        prev["tool"] = describeToolCall(name: toolName, args: ti)
+        writeAtomicJSON(prev, to: file)
+    }
+
+    let what = (ti["command"] as? String) ?? (ti["file_path"] as? String) ?? (ti["path"] as? String) ?? (ti["description"] as? String) ?? ""
+    let ruleKey = toolName == "run_shell_command"
+        ? "\(toolName):\(what.split(separator: " ").prefix(2).joined(separator: " "))"
+        : toolName
+    if approvedRules.contains(ruleKey) {
+        emit(["decision": "allow"])
+        exit(0)
+    }
+
+    let suggestions: [[String: Any]] = [
+        ["type": "addRules", "rules": [["toolName": toolName, "ruleContent": ruleKey == toolName ? "" : String(ruleKey.dropFirst(toolName.count + 1)) + "*"]]],
+    ]
+    let req: [String: Any] = [
+        "provider": "gemini",
+        "handbackLabel": "Im Terminal",
+        "tool": toolName,
+        "detail": String(what.prefix(400)),
+        "description": ti["description"] as? String ?? "",
+        "sessionId": cleanId,
+        "cwd": cwd,
+        "suggestions": suggestions,
+    ]
+    // Keine Antwort (App läuft nicht / Zeit um) → keine eigene Entscheidung, das Tool fragt wie gewohnt selbst.
+    // „Im Terminal“ / „In Antigravity“ → ausdrücklich dort nachfragen lassen.
+    guard let raw = waitForNotch(kind: "permission", request: req) else {
+        emit([:])
+        exit(0)
+    }
+    guard let decision = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          ["allow", "always", "deny"].contains(decision)
+    else {
+        emit(["decision": "ask"])
+        exit(0)
+    }
+
+    if decision == "deny" {
+        emit(["decision": "deny", "reason": "In Notch Island abgelehnt"])
+    } else {
+        if decision == "always", !cleanId.isEmpty {
+            let file = geminiSessionsDir().appendingPathComponent(cleanId + ".json")
+            if var prev = (try? Data(contentsOf: file)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
+                var list = prev["approvedRules"] as? [String] ?? []
+                if !list.contains(ruleKey) { list.append(ruleKey) }
+                prev["approvedRules"] = list
+                writeAtomicJSON(prev, to: file)
+            }
+        }
+        emit(["decision": "allow"])
+    }
+    exit(0)
+}
+
+// Gemini CLI Lifecycle-Hooks: SessionStart, BeforeAgent, AfterTool, Notification, AfterAgent, SessionEnd
+if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "gemini-cli" {
+    let input = readHookInput()
+    let event = args.count > i + 2 ? args[i + 2] : (input["hook_event_name"] as? String ?? "")
+    let rawId = (input["session_id"] as? String) ?? (input["sessionId"] as? String) ?? ""
+    guard rawId.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else {
+        emit([:])
+        exit(0)
+    }
+    let sessionId = "gcli-" + rawId
+    let file = geminiSessionsDir().appendingPathComponent(sessionId + ".json")
+    if event == "SessionEnd" {
+        try? FileManager.default.removeItem(at: file)
+        emit([:])
+        exit(0)
+    }
+
+    let prev = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    let cwd = (input["cwd"] as? String) ?? (prev["cwd"] as? String) ?? FileManager.default.currentDirectoryPath
+    let stamp = isoTimestampNow()
+    var status = prev["status"] as? String ?? "ready"
+    var prompt = prev["prompt"] as? String
+    var tool = prev["tool"] as? String
+    let msg = String(((input["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+
+    switch event {
+    case "SessionStart":
+        status = "ready"; tool = nil
+    case "BeforeAgent":
+        status = "working"; tool = nil
+        if let p = ((input["prompt"] as? String) ?? (input["user_prompt"] as? String)).flatMap({ flattenSingleLine($0) }) {
+            prompt = p
+        }
+    case "AfterTool":
+        status = "working"
+        let tName = (input["tool_name"] as? String) ?? (input["toolName"] as? String) ?? ""
+        if !tName.isEmpty {
+            let ti = (input["tool_input"] as? [String: Any]) ?? (input["toolInput"] as? [String: Any]) ?? [:]
+            tool = describeToolCall(name: tName, args: ti)
+        }
+    case "Notification":
+        let ntype = ((input["notification_type"] as? String) ?? (input["type"] as? String) ?? "").lowercased()
+        let idle = msg.lowercased().contains("waiting for your input") || ntype == "idle"
+        if !idle { status = "blocked" }
+    case "AfterAgent":
+        status = "done"; tool = nil
+    default:
+        break
+    }
+
+    var record: [String: Any] = [
+        "sessionId": sessionId,
+        "kind": "cli",
+        "status": status,
+        "project": (cwd as NSString).lastPathComponent.isEmpty ? "Gemini CLI" : (cwd as NSString).lastPathComponent,
+        "cwd": cwd,
+        "startedAt": prev["startedAt"] as? String ?? stamp,
+        "updatedAt": stamp,
+        "pid": callerProcessPid(),
+    ]
+    if let prompt, !prompt.isEmpty { record["prompt"] = prompt }
+    if let tool, !tool.isEmpty { record["tool"] = tool }
+    if let tp = (input["transcript_path"] as? String) ?? (prev["transcriptPath"] as? String), !tp.isEmpty {
+        record["transcriptPath"] = tp
+    }
+    if let approved = prev["approvedRules"] as? [String], !approved.isEmpty {
+        record["approvedRules"] = approved
+    }
+    if status == "blocked" {
+        let m = msg.isEmpty ? (prev["message"] as? String ?? "") : msg
+        if !m.isEmpty { record["message"] = m }
+    }
+    writeAtomicJSON(record, to: file)
+    emit([:])
+    exit(0)
+}
+
 if let i = args.firstIndex(of: "--hook") {
     let state = args.count > i + 1 ? args[i + 1] : "running"
     var input: [String: Any] = [:]
@@ -393,6 +1012,14 @@ func text(_ s: String, error: Bool = false) -> [String: Any] {
     ["content": [["type": "text", "text": s]], "isError": error]
 }
 
+let mcpIsGemini: Bool = {
+    if let i = args.firstIndex(of: "--provider"), args.count > i + 1, args[i + 1].lowercased() == "gemini" {
+        return true
+    }
+    let env = ProcessInfo.processInfo.environment
+    return env["ANTIGRAVITY_AGENT"] != nil || env["ANTIGRAVITY_CONVERSATION_ID"] != nil || env["GEMINI_CLI"] != nil
+}()
+
 while let line = readLine(strippingNewline: true) {
     guard let data = line.data(using: .utf8),
           let msg = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
@@ -416,12 +1043,13 @@ while let line = readLine(strippingNewline: true) {
         var a = params["arguments"] as? [String: Any] ?? [:]
         switch name {
         case "notch_status":
-            a["kind"] = "claude"
+            a["kind"] = mcpIsGemini ? "gemini" : "claude"
             a["source"] = "mcp"
             post(a)
             reply(id, text("Notch aktualisiert (\(a["state"] as? String ?? "running"))."))
         case "notch_toast":
             a["kind"] = "toast"
+            if mcpIsGemini { a["provider"] = "gemini" }
             post(a)
             reply(id, text("Mitteilung angezeigt."))
         case "notch_timer":

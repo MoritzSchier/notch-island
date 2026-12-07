@@ -4,12 +4,13 @@ import Combine
 // MARK: - Datentypen
 
 enum ActivityKind: String, Equatable, CaseIterable {
-    case permission, ringing, call, timer, claude, sessions, media, meeting, download, camera, mic
+    case permission, ringing, call, timer, claude, sessions, gemini, geminiSessions, media, meeting, download, camera, mic
 
     var tab: IslandTab {
         switch self {
         case .timer: return .timer
         case .claude, .permission, .sessions: return .claude
+        case .gemini, .geminiSessions: return .gemini
         case .camera, .mic: return .widgets
         default: return .home
         }
@@ -17,7 +18,7 @@ enum ActivityKind: String, Equatable, CaseIterable {
 }
 
 enum IslandTab: String, CaseIterable, Identifiable {
-    case home, agenda, shelf, mirror, timer, claude, web, colors, audio, widgets
+    case home, agenda, shelf, mirror, timer, claude, gemini, web, colors, audio, widgets
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -26,6 +27,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .shelf: return "tray.full.fill"
         case .timer: return "timer"
         case .claude: return "sparkle"
+        case .gemini: return "sparkles"
         case .web: return "globe"
         case .colors: return "eyedropper.halffull"
         case .mirror: return "person.crop.square"
@@ -40,6 +42,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .shelf: return tr("Ablage")
         case .timer: return tr("Timer")
         case .claude: return tr("Claude")
+        case .gemini: return tr("Gemini")
         case .web: return tr("Websites")
         case .colors: return tr("Farben")
         case .mirror: return tr("Spiegel")
@@ -160,13 +163,48 @@ final class IslandModel: ObservableObject {
     @Published var draggingTab: IslandTab?
     /// Dateien, die gerade auf die Notch gezogen werden (für passende Konvertier-Vorschläge)
     @Published var dragURLs: [URL] = []
+    static let defaultRightTabs: Set<IslandTab> = [.colors, .audio, .widgets]
+
     @Published private(set) var tabOrder: [IslandTab] = {
         let saved = (UserDefaults.standard.stringArray(forKey: "tabOrder") ?? []).compactMap(IslandTab.init(rawValue:))
-        return saved + IslandTab.allCases.filter { !saved.contains($0) }
+        var merged = saved
+        for t in IslandTab.allCases where !merged.contains(t) {
+            if t == .gemini, let ci = merged.firstIndex(of: .claude) {
+                merged.insert(.gemini, at: ci + 1)
+            } else {
+                merged.append(t)
+            }
+        }
+        return merged
     }()
 
+    /// Tabs, die rechts neben der Notch sitzen (per Drag & Drop über die Notch ziehbar).
+    @Published var rightTabs: Set<IslandTab> = {
+        if let saved = UserDefaults.standard.stringArray(forKey: "rightTabs") {
+            return Set(saved.compactMap(IslandTab.init(rawValue:)))
+        }
+        return defaultRightTabs
+    }() {
+        didSet {
+            UserDefaults.standard.set(rightTabs.map(\.rawValue), forKey: "rightTabs")
+        }
+    }
+
     /// Ausgeblendete Tabs (Einstellungen › Tabs). „Start“ ist immer da.
-    @Published var hiddenTabs: Set<IslandTab> = Set((UserDefaults.standard.stringArray(forKey: "hiddenTabs") ?? []).compactMap(IslandTab.init(rawValue:))) {
+    @Published var hiddenTabs: Set<IslandTab> = {
+        var set = Set((UserDefaults.standard.stringArray(forKey: "hiddenTabs") ?? []).compactMap(IslandTab.init(rawValue:)))
+        // Gemini-Tab nur von selbst zeigen, wenn Gemini, Antigravity oder die Gemini CLI installiert ist (einmalig festgelegt,
+        // danach entscheidet die Einstellung unter „Tabs“)
+        let d = UserDefaults.standard
+        if !d.bool(forKey: "geminiTabDefaulted") {
+            d.set(true, forKey: "geminiTabDefaulted")
+            if !(GeminiService.antigravityIsInstalled || GeminiService.geminiAppIsInstalled || GeminiService.geminiCLIIsInstalled) {
+                set.insert(.gemini)
+                d.set(set.map(\.rawValue), forKey: "hiddenTabs")
+            }
+        }
+        return set
+    }() {
         didSet {
             UserDefaults.standard.set(hiddenTabs.map(\.rawValue), forKey: "hiddenTabs")
             if hiddenTabs.contains(tab) { tab = .home }
@@ -174,30 +212,67 @@ final class IslandModel: ObservableObject {
     }
 
     func isVisible(_ t: IslandTab) -> Bool { t == .home || !hiddenTabs.contains(t) }
+    func isRightTab(_ t: IslandTab) -> Bool { rightTabs.contains(t) }
 
     func setVisible(_ t: IslandTab, _ on: Bool) {
         guard t != .home else { return }
         if on { hiddenTabs.remove(t) } else { hiddenTabs.insert(t) }
     }
 
-    var orderedTabs: [IslandTab] { tabOrder.filter(isVisible) }
-    var orderedTabsAll: [IslandTab] { tabOrder }
+    func setRightTab(_ t: IslandTab, _ right: Bool) {
+        if right { rightTabs.insert(t) } else { rightTabs.remove(t) }
+    }
+
+    var leftTabs: [IslandTab] { tabOrder.filter { isVisible($0) && !rightTabs.contains($0) } }
+    var rightOrderedTabs: [IslandTab] { tabOrder.filter { isVisible($0) && rightTabs.contains($0) } }
+    var orderedTabs: [IslandTab] { leftTabs + rightOrderedTabs }
+    var orderedTabsAll: [IslandTab] {
+        tabOrder.filter { !rightTabs.contains($0) } + tabOrder.filter { rightTabs.contains($0) }
+    }
+
+    /// Platziert einen Tab beim Ziehen links oder rechts der Notch an Position `index`.
+    @discardableResult
+    func placeTab(_ t: IslandTab, rightSide: Bool, index: Int) -> Bool {
+        let otherLeft = leftTabs.filter { $0 != t }
+        let otherRight = rightOrderedTabs.filter { $0 != t }
+        let targetCount = rightSide ? otherRight.count : otherLeft.count
+        let clamped = max(0, min(targetCount, index))
+        if rightSide == rightTabs.contains(t) {
+            let currentList = rightSide ? rightOrderedTabs : leftTabs
+            if currentList.firstIndex(of: t) == clamped { return false }
+        }
+        var newLeft = otherLeft
+        var newRight = otherRight
+        if rightSide {
+            newRight.insert(t, at: clamped)
+            rightTabs.insert(t)
+        } else {
+            newLeft.insert(t, at: clamped)
+            rightTabs.remove(t)
+        }
+        let hidden = tabOrder.filter { !isVisible($0) }
+        let nextOrder = newLeft + newRight + hidden
+        tabOrder = nextOrder
+        UserDefaults.standard.set(nextOrder.map(\.rawValue), forKey: "tabOrder")
+        return true
+    }
 
     func moveTab(_ from: IslandTab, to: IslandTab) {
-        guard let i = tabOrder.firstIndex(of: from), let j = tabOrder.firstIndex(of: to) else { return }
-        var o = tabOrder
-        o.remove(at: i)
-        o.insert(from, at: j)
-        tabOrder = o
-        UserDefaults.standard.set(o.map(\.rawValue), forKey: "tabOrder")
+        var all = orderedTabsAll
+        guard let i = all.firstIndex(of: from), let j = all.firstIndex(of: to) else { return }
+        all.remove(at: i)
+        all.insert(from, at: j)
+        if rightTabs.contains(to) { rightTabs.insert(from) } else { rightTabs.remove(from) }
+        tabOrder = all
+        UserDefaults.standard.set(all.map(\.rawValue), forKey: "tabOrder")
     }
 
     /// Tab um eine Position nach oben (-1) oder unten (+1) schieben
     func moveTab(_ t: IslandTab, by delta: Int) {
-        guard let i = tabOrder.firstIndex(of: t) else { return }
+        var o = orderedTabsAll
+        guard let i = o.firstIndex(of: t) else { return }
         let j = i + delta
-        guard j >= 0, j < tabOrder.count else { return }
-        var o = tabOrder
+        guard j >= 0, j < o.count else { return }
         o.swapAt(i, j)
         tabOrder = o
         UserDefaults.standard.set(o.map(\.rawValue), forKey: "tabOrder")
@@ -205,7 +280,7 @@ final class IslandModel: ObservableObject {
 
     /// Für Listen mit Drag & Drop (onMove)
     func moveTabs(fromOffsets: IndexSet, toOffset: Int) {
-        var o = tabOrder
+        var o = orderedTabsAll
         o.move(fromOffsets: fromOffsets, toOffset: toOffset)
         tabOrder = o
         UserDefaults.standard.set(o.map(\.rawValue), forKey: "tabOrder")
@@ -213,7 +288,9 @@ final class IslandModel: ObservableObject {
 
     func resetTabOrder() {
         tabOrder = IslandTab.allCases
+        rightTabs = Self.defaultRightTabs
         UserDefaults.standard.removeObject(forKey: "tabOrder")
+        UserDefaults.standard.removeObject(forKey: "rightTabs")
     }
     var holdDrop = false
 
@@ -231,8 +308,9 @@ final class IslandModel: ObservableObject {
         switch k {
         case .media: return 42
         case .timer: return 64
-        case .claude: return 58
+        case .claude, .gemini: return 58
         case .sessions: return max(34, CGFloat(min(SessionStore.shared.sessions.count, SessionDots.maxDots)) * 11 + 14)
+        case .geminiSessions: return max(34, CGFloat(min(GeminiSessionStore.shared.sessions.count, GeminiSessionDots.maxDots)) * 11 + 14)
         case .call: return 74
         case .meeting: return 72
         case .download: return 56
@@ -282,10 +360,11 @@ final class IslandModel: ObservableObject {
         let n = notchSize
         let big = max(640, n.width + 420)
         if dropMode { return CGSize(width: big, height: Converter.options(for: dragURLs).isEmpty ? 196 : 270) }
+        let base: CGSize
         switch tab {
-        case .home: return CGSize(width: n.width + 530, height: n.height + 104)
-        case .shelf: return CGSize(width: big, height: 196)
-        case .timer: return CGSize(width: big, height: 210)
+        case .home: base = CGSize(width: n.width + 530, height: n.height + 104)
+        case .shelf: base = CGSize(width: big, height: 196)
+        case .timer: base = CGSize(width: big, height: 210)
         case .claude:
             let strip: CGFloat = Opt.on(Opt.claudeUsage) ? 0 : 48
             let count = SessionStore.shared.sessions.count
@@ -294,16 +373,33 @@ final class IslandModel: ObservableObject {
                 // Kopfzeile + Abstand oben + Liste + Abstände + Fußzeile (+ Nutzungsleiste), Fenster ist max. 380 hoch
                 let extra: CGFloat = hasExplicitTask ? 116 : 0
                 let h = n.height + 10 + SessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8 + (48 - strip) + (strip == 0 ? 10 : 0)
-                return CGSize(width: max(700, n.width + 480), height: min(h, 376))
+                base = CGSize(width: max(700, n.width + 480), height: min(h, 376))
+            } else {
+                base = ClaudeService.shared.current != nil ? CGSize(width: max(700, n.width + 480), height: 318 - strip) : CGSize(width: big, height: 282 - strip)
             }
-            return ClaudeService.shared.current != nil ? CGSize(width: max(700, n.width + 480), height: 318 - strip) : CGSize(width: big, height: 282 - strip)
-        case .web: return CGSize(width: big, height: WebFavorites.shared.rows > 1 ? 206 : 150)
-        case .colors: return CGSize(width: max(680, n.width + 460), height: 214)
-        case .audio: return CGSize(width: big, height: 206)
-        case .mirror: return CGSize(width: big, height: 236)
-        case .widgets: return CGSize(width: max(680, n.width + 460), height: 210)
-        case .agenda: return CGSize(width: max(680, n.width + 460), height: 236)
+        case .gemini:
+            let count = GeminiSessionStore.shared.sessions.count
+            if count > 0 {
+                let hasExplicitTask = GeminiService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
+                let extra: CGFloat = hasExplicitTask ? 116 : 0
+                let h = n.height + 10 + GeminiSessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8
+                base = CGSize(width: max(700, n.width + 480), height: min(h, 376))
+            } else {
+                base = GeminiService.shared.current != nil ? CGSize(width: max(700, n.width + 480), height: 270) : CGSize(width: big, height: 234)
+            }
+        case .web: base = CGSize(width: big, height: WebFavorites.shared.rows > 1 ? 206 : 150)
+        case .colors: base = CGSize(width: max(680, n.width + 460), height: 214)
+        case .audio: base = CGSize(width: big, height: 206)
+        case .mirror: base = CGSize(width: big, height: 236)
+        case .widgets: base = CGSize(width: max(680, n.width + 460), height: 210)
+        case .agenda: base = CGSize(width: max(680, n.width + 460), height: 236)
         }
+        // Genug Breite für alle links bzw. rechts neben die Notch gezogenen Tabs
+        let rightControls: CGFloat = (BatteryMonitor.shared.hasBattery ? 56 : 0) + 26 + 26 + 18
+        let leftWingNeeded = 14 + CGFloat(leftTabs.count) * TabButton.slot + 8
+        let rightWingNeeded = 8 + CGFloat(rightOrderedTabs.count) * TabButton.slot + rightControls + 14
+        let minHeaderWidth = n.width + 2 * max(leftWingNeeded, rightWingNeeded)
+        return CGSize(width: max(base.width, minHeaderWidth), height: base.height)
     }
 
     private func toastSize(large: Bool) -> CGSize {
@@ -339,6 +435,7 @@ final class IslandModel: ObservableObject {
         return activities.first {
             $0 != k && $0 != .ringing && $0 != .permission
                 && !((k == .sessions && $0 == .claude) || (k == .claude && $0 == .sessions))
+                && !((k == .geminiSessions && $0 == .gemini) || (k == .gemini && $0 == .geminiSessions))
         }
     }
 
@@ -351,6 +448,8 @@ final class IslandModel: ObservableObject {
             TimerService.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             ClaudeService.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             SessionStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            GeminiService.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            GeminiSessionStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             CalendarService.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             DownloadMonitor.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             WebFavorites.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
@@ -392,8 +491,17 @@ final class IslandModel: ObservableObject {
             a.append(.claude)
         }
         if sessionsActive { a.append(.sessions) }
+
+        let geminiSessionsActive = Prefs.on(Prefs.showGeminiSessions) && GeminiSessionStore.shared.hasActivity
+        let explicitGeminiTask = GeminiService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
+        if GeminiService.shared.current != nil && GeminiService.shared.isPrimary && (!geminiSessionsActive || explicitGeminiTask) {
+            a.append(.gemini)
+        }
+        if geminiSessionsActive { a.append(.geminiSessions) }
+
         if TimerService.shared.hasActive { a.append(.timer) }
         if ClaudeService.shared.current != nil && !a.contains(.claude) { a.append(.claude) }
+        if GeminiService.shared.current != nil && !a.contains(.gemini) { a.append(.gemini) }
         if Prefs.on(Prefs.showMedia), MediaController.shared.now?.isPlaying == true { a.append(.media) }
         if Prefs.on(Prefs.showCalendar), CalendarService.shared.soon != nil { a.append(.meeting) }
         if Prefs.on(Prefs.showDownloads), !DownloadMonitor.shared.active.isEmpty { a.append(.download) }
@@ -518,6 +626,8 @@ final class IslandModel: ObservableObject {
             t = secondary == .media ? .home : secondary?.tab // Blase rechts neben der Insel
         } else if k == .sessions || k == .claude {
             t = abs(dx) > notchHalf ? .claude : nil         // Stern links, Punkte/Timer rechts
+        } else if k == .geminiSessions || k == .gemini {
+            t = abs(dx) > notchHalf ? .gemini : nil         // Gemini-Stern links, Punkte/Timer rechts
         } else if k == .media {
             t = abs(dx) > notchHalf ? .home : nil           // Cover links, Equalizer rechts
         } else {
@@ -602,18 +712,27 @@ final class IslandModel: ObservableObject {
     /// Normales Öffnen: Claude, wenn es gerade Haupt-Tab ist; sonst der zuletzt geöffnete Tab
     /// (war das Claude, geht es auf Start).
     private func defaultTab() -> IslandTab {
-        // „Claude als Haupt-Tab“: bei großen Aufgaben / aktiven Claude-Code-Sessions (bzw. immer)
+        // „Claude / Gemini als Haupt-Tab“: wartende Sessions zuerst, dann aktiv arbeitende Aufgaben/Sessions
         let claude = ClaudeService.shared
+        let gemini = GeminiService.shared
+        let claudeBlocked = isVisible(.claude) && claude.primaryMode != .off
+            && SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .blocked }
+        let geminiBlocked = isVisible(.gemini) && gemini.primaryMode != .off
+            && GeminiSessionStore.shared.sessions.contains { GeminiSessionStore.shared.displayStatus($0) == .blocked }
+        if claudeBlocked { return .claude }
+        if geminiBlocked { return .gemini }
+
         if isVisible(.claude), claude.primaryMode != .off {
-            let store = SessionStore.shared
-            let sessionBusyOrWaiting = store.sessions.contains {
-                let st = store.displayStatus($0)
-                return st == .blocked || st == .working
-            }
-            if claude.isPrimary || sessionBusyOrWaiting { return .claude }
+            let working = SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .working }
+            if claude.isPrimary || working { return .claude }
         }
-        if let t = lastTab { return t == .claude ? .home : t }
-        if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"), t != .claude { return t }
+        if isVisible(.gemini), gemini.primaryMode != .off {
+            let working = GeminiSessionStore.shared.sessions.contains { GeminiSessionStore.shared.displayStatus($0) == .working }
+            if gemini.isPrimary || working { return .gemini }
+        }
+        if let t = lastTab { return (t == .claude || t == .gemini) ? .home : t }
+        if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"),
+           t != .claude && t != .gemini { return t }
         return activities.first == .timer ? .timer : .home
     }
 

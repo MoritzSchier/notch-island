@@ -20,7 +20,7 @@ struct SetupView: View {
             case .notifications: return tr("Mitteilungen")
             case .calendar: return tr("Kalender")
             case .media: return tr("Musik")
-            case .claude: return tr("Claude")
+            case .claude: return tr("Claude & Gemini")
             case .done: return tr("Fertig")
             }
         }
@@ -44,6 +44,8 @@ struct SetupView: View {
     @State private var claudeConnected = SetupView.claudeIsConnected()
     @State private var claudeMessage = ""
     @State private var codeConnected = SetupView.claudeCodeIsConnected()
+    @State private var antigravityConnected = GeminiService.antigravityIsConnected()
+    @State private var geminiCLIConnected = GeminiService.geminiCLIIsConnected()
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -269,6 +271,36 @@ struct SetupView: View {
                 status(codeConnected, tr("Verbunden"), tr("Noch nicht verbunden"))
                 if !codeConnected {
                     Button(tr("Mit Claude Code verbinden")) { connectClaudeCode() }
+                }
+            }
+            if GeminiService.antigravityIsInstalled || GeminiService.geminiCLIIsInstalled || GeminiService.geminiAppIsInstalled {
+                Divider().padding(.vertical, 4)
+                Text(tr("Gemini & Antigravity")).font(.headline)
+                Text(tr("Bündelt Antigravity, Gemini CLI und die Gemini-App gemeinsam im Gemini-Tab – mit Ampel pro Session, Freigaben und Rückfragen in der Notch."))
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if GeminiService.antigravityIsInstalled {
+                    HStack {
+                        status(antigravityConnected, "Antigravity: " + tr("Verbunden"), "Antigravity: " + tr("Noch nicht verbunden"))
+                        Spacer()
+                        if !antigravityConnected {
+                            Button(tr("Antigravity verbinden")) {
+                                _ = GeminiService.connectAntigravity()
+                                antigravityConnected = GeminiService.antigravityIsConnected()
+                            }
+                        }
+                    }
+                }
+                if GeminiService.geminiCLIIsInstalled {
+                    HStack {
+                        status(geminiCLIConnected, "Gemini CLI: " + tr("Verbunden"), "Gemini CLI: " + tr("Noch nicht verbunden"))
+                        Spacer()
+                        if !geminiCLIConnected {
+                            Button(tr("Gemini CLI verbinden")) {
+                                _ = GeminiService.connectGeminiCLI()
+                                geminiCLIConnected = GeminiService.geminiCLIIsConnected()
+                            }
+                        }
+                    }
                 }
             }
 

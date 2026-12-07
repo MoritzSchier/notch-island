@@ -14,6 +14,7 @@ struct PermissionPrompt: Equatable {
         var detail: String = ""
         var checked = false
     }
+    var provider: AIProvider = .claude
     var kind: Kind = .permission
     let key: String
     let title: String
@@ -23,7 +24,7 @@ struct PermissionPrompt: Equatable {
     var progress: String = ""
     /// Mehrfachauswahl: Optionen umschalten, dann „Weiter/Absenden“
     var multi = false
-    /// Claude-Code-Session, aus der die Anfrage kommt (für Ampel und Klick)
+    /// Session, aus der die Anfrage kommt (für Ampel und Klick)
     var sessionId: String? = nil
     /// Name der Session für die Kopfzeile
     var source = ""
@@ -33,10 +34,11 @@ struct PermissionPrompt: Equatable {
 
 enum PermissionScanner {
     struct Found {
-        let prompt: PermissionPrompt
+        var prompt: PermissionPrompt
         let elements: [AXUIElement]
-        /// Claude-Fenster, in dem die Anfrage steht (für „Zum Chat“)
+        /// Fenster, in dem die Anfrage steht (für „Zum Chat“)
         var window: AXUIElement? = nil
+        var bundleID: String = Const.claudeBundle
     }
 
     static func role(for label: String) -> PermissionPrompt.Option.Role? {
@@ -229,7 +231,7 @@ extension ClaudeService {
                 if let i = np.options.firstIndex(where: { $0.id == option.id }) {
                     var o = np.options[i]; o.checked.toggle()
                     var opts = np.options; opts[i] = o
-                    np = PermissionPrompt(kind: np.kind, key: np.key, title: np.title, detail: np.detail, options: opts, progress: np.progress, multi: true)
+                    np = PermissionPrompt(provider: np.provider, kind: np.kind, key: np.key, title: np.title, detail: np.detail, options: opts, progress: np.progress, multi: true)
                 }
                 permission = np
                 haptic()
@@ -244,16 +246,18 @@ extension ClaudeService {
         permission = nil
         DevBridge.log("Antwort: \(option.label)")
         let isQuestion = p.kind == .question
+        let provider = p.provider
         let demo = permissionIsDemo
         if option.id >= 0, option.id < permissionElements.count {
             let el = permissionElements[option.id]
+            let targetBundle = attentionBundleID
             if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
-                notifySent(option, isQuestion: isQuestion)
+                notifySent(option, isQuestion: isQuestion, provider: provider)
             } else {
                 // AXPress abgelehnt → echter Mausklick; Bestätigung erst, wenn er wirklich ausgeführt wurde
                 retried = true
-                AXClicker.click(el, window: attentionWindow) { [weak self] clicked in
-                    if clicked { self?.notifySent(option, isQuestion: isQuestion) } else { self?.notDelivered(option) }
+                AXClicker.click(el, window: attentionWindow, bundleID: targetBundle) { [weak self] clicked in
+                    if clicked { self?.notifySent(option, isQuestion: isQuestion, provider: provider) } else { self?.notDelivered(option) }
                 }
             }
         } else if !demo {
@@ -265,17 +269,18 @@ extension ClaudeService {
         IslandModel.shared.setNeedsRecompute()
     }
 
-    private func notifySent(_ option: PermissionPrompt.Option, isQuestion: Bool) {
+    private func notifySent(_ option: PermissionPrompt.Option, isQuestion: Bool, provider: AIProvider = .claude) {
+        let sub = provider == .gemini ? tr("an Gemini gesendet") : tr("an Claude gesendet")
         if isQuestion {
             // Nächste Frage wird gleich automatisch erkannt – nur kurze Bestätigung
             guard option.role != .deny else { return }
             IslandModel.shared.show(Toast(symbol: "checkmark.bubble.fill", tint: .green, title: option.label,
-                                          subtitle: tr("an Claude gesendet"), trailing: .check, duration: 1.4))
+                                          subtitle: sub, trailing: .check, duration: 1.4))
         } else {
             IslandModel.shared.show(Toast(
                 symbol: option.role == .deny ? "hand.raised.slash.fill" : "checkmark.shield.fill",
                 tint: option.role == .deny ? .red : .green,
-                title: option.label, subtitle: tr("an Claude gesendet"), trailing: option.role == .deny ? .none : .check, duration: 1.8))
+                title: option.label, subtitle: sub, trailing: option.role == .deny ? .none : .check, duration: 1.8))
         }
     }
 
@@ -288,8 +293,10 @@ extension ClaudeService {
 
     func openClaudeForPermission() {
         if let p = permission, p.key.hasPrefix("ext|") {
-            // Claude Code: Anfrage zurück ans Terminal
-            let back = p.options.first { $0.label == tr("Im Terminal") } ?? .init(id: 101, label: tr("Im Terminal"), role: .deny)
+            // Hook-Anfrage: zurück ans Terminal bzw. an Antigravity
+            let back = p.options.first { $0.role == .other && p.kind == .permission }
+                ?? p.options.first { $0.role == .deny && p.kind == .question }
+                ?? .init(id: 101, label: tr("Im Terminal"), role: .deny)
             respondCode(p, back)
             return
         }
@@ -297,21 +304,24 @@ extension ClaudeService {
         focusChat()
     }
 
-    /// Alle offenen Anfragen (Erlaubnisse + Rückfragen aus allen Claude-Fenstern/Agenten + Claude-Code-Hooks).
+    func refreshPromptQueue() {
+        applyPrompts(lastAXPrompts)
+    }
+
+    /// Alle offenen Anfragen (Claude Desktop, Gemini App, Claude Code, Antigravity & Gemini CLI).
     /// Gezeigt wird immer eine; nach der Antwort kommt automatisch die nächste.
     func applyPrompts(_ found: [PermissionScanner.Found]) {
         guard !permissionIsDemo else { return }
-        var list = found
-        // gerade beantwortet → kurz ignorieren, bis Claude den Dialog geschlossen hat.
+        var list = found + GeminiService.shared.lastAXPrompts
+        // gerade beantwortet → kurz ignorieren, bis die App den Dialog geschlossen hat.
         // Ist er nach 1,5 s immer noch da, kam der Klick nicht an → einmal erneut drücken.
         if let i = list.firstIndex(where: { $0.prompt.key == answeredKey }), Date().timeIntervalSince(answeredAt) < 8 {
             let f = list[i]
             if !retried, Date().timeIntervalSince(answeredAt) > 1.2,
                let j = f.prompt.options.firstIndex(where: { $0.label == answeredLabel }), j < f.elements.count {
-                // AXPress kam nicht an (neuere Claude-Versionen) → echter Mausklick auf den Knopf
                 retried = true
                 DevBridge.log("Klick kam nicht an – Mausklick: \(answeredLabel)")
-                AXClicker.click(f.elements[j], window: f.window)
+                AXClicker.click(f.elements[j], window: f.window, bundleID: f.bundleID)
             }
             list.remove(at: i)
         }
@@ -327,7 +337,7 @@ extension ClaudeService {
         let pick = all.first(where: { $0.prompt.key == permission?.key }) ?? all[0]
         permissionElements = pick.elements
         lastPromptAt = Date()
-        if let w = pick.window { attentionWindow = w }
+        if let w = pick.window { attentionWindow = w; attentionBundleID = pick.bundleID }
         if permission?.key != pick.prompt.key {
             permission = pick.prompt
             DevBridge.log("\(pick.prompt.kind == .question ? "Rückfrage" : "Erlaubnis") erkannt (\(all.count) offen): \(pick.prompt.title) · Optionen: \(pick.prompt.options.map(\.label))")
@@ -338,23 +348,23 @@ extension ClaudeService {
         }
     }
 
-    // MARK: Claude Code (Hook „PermissionRequest“)
+    // MARK: Hook-Warteschlange
 
     func dropExternal(_ id: String) {
         codeRequests[id] = nil
         externalPrompts.removeAll { $0.key == "ext|" + id }
-        applyPrompts(lastAXPrompts)
+        refreshPromptQueue()
     }
 
     /// Zwischen mehreren gleichzeitig offenen Anfragen wechseln (Klick auf „x offen“).
     func cyclePrompt() {
         let ext = externalPrompts.map { PermissionScanner.Found(prompt: $0, elements: []) }
-        let all = lastAXPrompts + ext
+        let all = lastAXPrompts + GeminiService.shared.lastAXPrompts + ext
         guard all.count > 1 else { return }
         let idx = all.firstIndex(where: { $0.prompt.key == permission?.key }) ?? 0
         let next = all[(idx + 1) % all.count]
         permissionElements = next.elements
-        if let w = next.window { attentionWindow = w }
+        if let w = next.window { attentionWindow = w; attentionBundleID = next.bundleID }
         permission = next.prompt
         haptic()
         IslandModel.shared.setNeedsRecompute()
@@ -437,24 +447,35 @@ struct PermissionView: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: model.notchSize.height - 2)
             if let p = claude.permission {
+                let accent = p.provider.color
+                let isGemini = p.provider == .gemini
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top, spacing: 11) {
                         ZStack {
-                            Circle().fill(Color.claude.opacity(0.2))
-                            ClaudeMark(size: 18)
+                            Circle().fill(accent.opacity(0.2))
+                            if isGemini {
+                                GeminiMark(size: 18)
+                            } else {
+                                ClaudeMark(size: 18)
+                            }
                         }
                         .frame(width: 34, height: 34)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text((p.kind == .question ? tr("Claude fragt") : tr("Claude braucht deine Erlaubnis"))
-                                     + (p.source.isEmpty ? "" : " · " + p.source))
-                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.claude)
+                                let headText: String = {
+                                    if isGemini {
+                                        return p.kind == .question ? tr("Gemini fragt") : tr("Gemini braucht deine Erlaubnis")
+                                    }
+                                    return p.kind == .question ? tr("Claude fragt") : tr("Claude braucht deine Erlaubnis")
+                                }()
+                                Text(headText + (p.source.isEmpty ? "" : " · " + p.source))
+                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(accent)
                                     .lineLimit(1)
                                 if claude.queueCount > 1 {
                                     Button { claude.cyclePrompt() } label: {
                                         Text(tr("\(claude.queueCount) offen")).font(.system(size: 10, weight: .bold))
                                             .foregroundStyle(.black).padding(.horizontal, 6).padding(.vertical, 1)
-                                            .background(Capsule().fill(Color.claude))
+                                            .background(Capsule().fill(accent))
                                     }
                                     .buttonStyle(PressableStyle())
                                     .help(tr("Nächste offene Anfrage zeigen"))
@@ -475,7 +496,7 @@ struct PermissionView: View {
                                 .foregroundStyle(Color.dim).frame(width: 24, height: 24)
                         }
                         .buttonStyle(PressableStyle())
-                        .help(p.kind == .question ? tr("In Claude antworten (eigene Antwort)") : tr("In Claude ansehen"))
+                        .help(p.kind == .question ? tr("Im Chat antworten") : tr("Zum Chat"))
                     }
                     if p.kind == .question {
                         VStack(spacing: 5) {
@@ -485,14 +506,14 @@ struct PermissionView: View {
                                         if p.multi {
                                             Image(systemName: o.checked ? "checkmark.square.fill" : "square")
                                                 .font(.system(size: 14, weight: .semibold))
-                                                .foregroundStyle(o.checked ? Color.claude : Color.dim)
+                                                .foregroundStyle(o.checked ? accent : Color.dim)
                                                 .frame(width: 18, height: 18)
                                         } else {
                                             Text("\(o.id + 1)")
                                                 .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                                .foregroundStyle(Color.claude)
+                                                .foregroundStyle(accent)
                                                 .frame(width: 18, height: 18)
-                                                .background(Circle().fill(Color.claude.opacity(0.18)))
+                                                .background(Circle().fill(accent.opacity(0.18)))
                                         }
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(o.label).font(.system(size: 12.5, weight: .semibold)).lineLimit(o.detail.isEmpty ? 2 : 1)
@@ -512,7 +533,7 @@ struct PermissionView: View {
                                 .buttonStyle(PressableStyle())
                             }
                             if p.allowsText {
-                                CodeAnswerField(promptKey: p.key + p.progress)
+                                CodeAnswerField(promptKey: p.key + p.progress, accent: accent)
                             }
                             let actions = p.options.filter { $0.role != .other }
                             if !actions.isEmpty {
@@ -526,7 +547,7 @@ struct PermissionView: View {
                                             Text(o.label).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
                                                 .foregroundStyle(o.role == .allow ? Color.black : Color.white.opacity(0.75))
                                                 .padding(.horizontal, 12).padding(.vertical, 6)
-                                                .background(Capsule().fill(o.role == .allow ? Color.claude : Color.white.opacity(0.12)))
+                                                .background(Capsule().fill(o.role == .allow ? accent : Color.white.opacity(0.12)))
                                                 .contentShape(Capsule())
                                         }
                                         .buttonStyle(PressableStyle())
@@ -545,7 +566,7 @@ struct PermissionView: View {
                                         .lineLimit(1)
                                         .foregroundStyle(fg(o.role))
                                         .padding(.horizontal, 14).padding(.vertical, 8)
-                                        .background(Capsule().fill(bg(o.role)))
+                                        .background(Capsule().fill(bg(o.role, accent: accent)))
                                         .contentShape(Capsule())
                                 }
                                 .buttonStyle(PressableStyle())
@@ -559,11 +580,11 @@ struct PermissionView: View {
         }
     }
 
-    private func bg(_ r: PermissionPrompt.Option.Role) -> Color {
+    private func bg(_ r: PermissionPrompt.Option.Role, accent: Color) -> Color {
         switch r {
         case .deny: return Color.white.opacity(0.12)
         case .allow: return Color.white
-        case .always: return Color.claude
+        case .always: return accent
         case .other: return Color.white.opacity(0.12)
         }
     }
@@ -582,6 +603,7 @@ struct PermissionView: View {
 /// Freitext-Antwort auf eine Rückfrage aus Claude Code (funktioniert auch mit Diktat, z. B. Wispr Flow).
 struct CodeAnswerField: View {
     let promptKey: String
+    var accent: Color = .claude
     @ObservedObject var model = IslandModel.shared
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -597,7 +619,7 @@ struct CodeAnswerField: View {
                 .onSubmit(send)
             Button(action: send) {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 17))
-                    .foregroundStyle(text.trimmingCharacters(in: .whitespaces).isEmpty ? Color.white.opacity(0.25) : Color.claude)
+                    .foregroundStyle(text.trimmingCharacters(in: .whitespaces).isEmpty ? Color.white.opacity(0.25) : accent)
             }
             .buttonStyle(.plain)
             .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -605,7 +627,7 @@ struct CodeAnswerField: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.08)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(focused ? Color.claude.opacity(0.7) : Color.clear, lineWidth: 1))
+            .strokeBorder(focused ? accent.opacity(0.7) : Color.clear, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture { focus() }
         .onChange(of: promptKey) { _, _ in text = "" }
@@ -647,7 +669,7 @@ enum AXClicker {
 
     /// `completion(true)`, wenn geklickt wurde; `false`, wenn der Knopf keine Position hat (dann passiert gar nichts:
     /// kein Fensterwechsel, kein Mauszeiger-Sprung).
-    static func click(_ el: AXUIElement, window: AXUIElement?, completion: ((Bool) -> Void)? = nil) {
+    static func click(_ el: AXUIElement, window: AXUIElement?, bundleID: String = Const.claudeBundle, completion: ((Bool) -> Void)? = nil) {
         guard AXIsProcessTrusted() else { completion?(false); return }
         let previous = NSWorkspace.shared.frontmostApplication
         _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
@@ -660,7 +682,7 @@ enum AXClicker {
             AXUIElementPerformAction(window, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         }
-        NSRunningApplication.runningApplications(withBundleIdentifier: Const.claudeBundle).first?.activate()
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.activate()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard let r = frame(of: el) else { DevBridge.log("Mausklick: Knopf hat keine Position"); completion?(false); return }
             let pt = CGPoint(x: r.midX, y: r.midY)
@@ -675,8 +697,8 @@ enum AXClicker {
             DevBridge.log("Mausklick auf \(Int(pt.x)),\(Int(pt.y))")
             if let oldPos { CGWarpMouseCursorPosition(oldPos); CGAssociateMouseAndMouseCursorPosition(1) }
             completion?(true)
-            // Vorherige App wieder nach vorn (außer es war Claude selbst oder die Insel)
-            if let previous, previous.bundleIdentifier != Const.claudeBundle,
+            // Vorherige App wieder nach vorn (außer es war die Ziel-App selbst oder die Insel)
+            if let previous, previous.bundleIdentifier != bundleID,
                previous.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { previous.activate() }
             }

@@ -8,6 +8,8 @@ enum Const {
     /// Antwort der Insel an wartende Claude-Code-Hooks
     static let replyNotification = Notification.Name("notchisland.reply")
     static let claudeBundle = "com.anthropic.claudefordesktop"
+    static let geminiBundle = "com.google.GeminiMacOS"
+    static let antigravityBundle = "com.google.antigravity"
     static let spotify = "com.spotify.client"
     static let music = "com.apple.Music"
     static let chrome = "com.google.Chrome"
@@ -23,8 +25,10 @@ enum Prefs {
     static let showBluetooth = "showBluetooth"
     static let showCalendar = "showCalendar"
     static let showSessions = "showSessions"
+    static let showGeminiSessions = "showGeminiSessions"
     static let detectCalls = "detectCalls"
     static let detectClaude = "detectClaude"
+    static let detectGemini = "detectGemini"
     static let showDownloads = "showDownloads"
     static let showBadges = "showBadges"
     static let clipboardHistory = "clipboardHistory"
@@ -34,6 +38,7 @@ enum Prefs {
     static let customFolders = "customFolders"
     static let defaultTab = "defaultTab"
     static let claudePrimary = "claudePrimary"
+    static let geminiPrimary = "geminiPrimary"
     static let showReminders = "showReminders"
     static let showBanners = "showBanners"
     static let screenMode = "screenMode"
@@ -46,9 +51,11 @@ enum Prefs {
         Opt.register()
         UserDefaults.standard.register(defaults: [
             hoverToOpen: true, haptics: true, showMedia: true, showVolumeHUD: true, showBrightnessHUD: true,
-            showBattery: true, showBluetooth: true, showCalendar: true, showSessions: true, detectCalls: true, detectClaude: true,
+            showBattery: true, showBluetooth: true, showCalendar: true, showSessions: true, showGeminiSessions: true,
+            detectCalls: true, detectClaude: true, detectGemini: true,
             showDownloads: true, showBadges: true, clipboardHistory: true, downloadsToShelf: false, showPrivacy: true,
-            defaultTab: "auto", claudePrimary: "auto", showReminders: true, showBanners: true, screenMode: "mouse", simulateNotch: false, calendarSource: "calendar",
+            defaultTab: "auto", claudePrimary: "auto", geminiPrimary: "auto",
+            showReminders: true, showBanners: true, screenMode: "mouse", simulateNotch: false, calendarSource: "calendar",
         ])
     }
 
@@ -128,6 +135,8 @@ enum AppInfo {
         "desktop.WhatsApp": "WhatsApp",
         "com.hnc.Discord": tr("Discord"),
         "com.anthropic.claudefordesktop": tr("Claude"),
+        "com.google.GeminiMacOS": "Gemini",
+        "com.google.antigravity": "Antigravity",
         "com.apple.telephonyutilities.callservicesd": tr("Telefon"),
         "com.apple.TelephonyUtilities": tr("Telefon"),
     ] }
@@ -170,6 +179,7 @@ func haptic() {
 
 extension Color {
     static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)
+    static let gemini = Color(red: 0.35, green: 0.58, blue: 0.99)
     static let dim = Color.white.opacity(0.58)
     static let cardFill = Color.white.opacity(0.075)
 }

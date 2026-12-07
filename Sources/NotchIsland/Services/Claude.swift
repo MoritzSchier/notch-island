@@ -77,17 +77,21 @@ final class ClaudeService: ObservableObject {
     var permissionIsDemo = false
     /// Wann zuletzt eine Anfrage in der Insel stand (gegen doppelte „Aufmerksamkeit“-Hinweise)
     var lastPromptAt = Date.distantPast
-    /// Anfragen aus Claude-Code-Hooks (mehrere Terminals/Agenten möglich)
+    /// Anfragen aus Claude-Code-, Antigravity- & Gemini-CLI-Hooks (mehrere Terminals/Agenten möglich)
     var externalPrompts: [PermissionPrompt] = [] {
         didSet {
-            let ids = Set(externalPrompts.compactMap(\.sessionId).filter { !$0.isEmpty })
-            if ids != pendingSessions { pendingSessions = ids }
+            let claudeIds = Set(externalPrompts.filter { $0.provider == .claude }.compactMap(\.sessionId).filter { !$0.isEmpty })
+            if claudeIds != pendingSessions { pendingSessions = claudeIds }
+            let geminiIds = Set(externalPrompts.filter { $0.provider == .gemini }.compactMap(\.sessionId).filter { !$0.isEmpty })
+            if geminiIds != pendingGeminiSessions { pendingGeminiSessions = geminiIds }
         }
     }
     /// Offene Hook-Anfragen mit ihrem Zustand (mehrseitige Rückfragen)
     var codeRequests: [String: CodeRequest] = [:]
-    /// Sessions mit offener Anfrage in der Notch → Ampel rot
+    /// Claude-Code-Sessions mit offener Anfrage in der Notch → Ampel rot
     @Published var pendingSessions: Set<String> = []
+    /// Antigravity- & Gemini-CLI-Sessions mit offener Anfrage in der Notch → Ampel rot
+    @Published var pendingGeminiSessions: Set<String> = []
     /// Zuletzt per Bedienungshilfen gefundene Anfragen
     var lastAXPrompts: [PermissionScanner.Found] = []
     /// Wie viele Anfragen gerade offen sind (alle Agenten zusammen)
@@ -264,16 +268,17 @@ final class ClaudeService: ObservableObject {
         return r
     }
 
-    /// Fenster der zuletzt gezeigten Anfrage (für „Zum Chat“ und den Mausklick-Ersatz)
+    /// Fenster & App der zuletzt gezeigten Anfrage (für „Zum Chat“ und den Mausklick-Ersatz)
     var attentionWindow: AXUIElement?
+    var attentionBundleID: String = Const.claudeBundle
 
-    /// Holt genau das Claude-Fenster nach vorn, in dem die Anfrage steht.
+    /// Holt genau das App-Fenster nach vorn, in dem die Anfrage steht.
     func focusChat() {
         if let w = attentionWindow {
             AXUIElementPerformAction(w, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
         }
-        AppInfo.activate(Const.claudeBundle)
+        AppInfo.activate(attentionBundleID)
     }
 
     func finish(_ state: ClaudeTask.State, silent: Bool = false, title: String? = nil) {
@@ -319,6 +324,9 @@ final class ClaudeService: ObservableObject {
     func handleExternal(_ d: [String: Any]) {
         let kind = d["kind"] as? String ?? "claude"
         switch kind {
+        case "gemini":
+            GeminiService.shared.handleExternal(d)
+            return
         case "permission":
             // Inhalt liegt in einer privaten Datei – über die systemweite Nachricht kommt nur die Kennung
             if let id = d["id"] as? String { addCodeRequest(id: id, kind: .permission) }
@@ -327,7 +335,10 @@ final class ClaudeService: ObservableObject {
         case "permission_cancel":
             if let id = d["id"] as? String { dropExternal(id) }
         case "toast":
-            IslandModel.shared.show(Toast(symbol: d["icon"] as? String ?? "sparkle", tint: .claude,
+            let isGemini = (d["provider"] as? String)?.lowercased() == "gemini"
+            let defaultIcon = isGemini ? "sparkles" : "sparkle"
+            IslandModel.shared.show(Toast(symbol: d["icon"] as? String ?? defaultIcon,
+                                          tint: isGemini ? .gemini : .claude,
                                           title: d["title"] as? String ?? tr("Hinweis"),
                                           subtitle: d["subtitle"] as? String, duration: 5))
         case "timer":
@@ -386,8 +397,8 @@ final class ClaudeService: ObservableObject {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         var d: [String: Any] = [:]
         for q in c.queryItems ?? [] { d[q.name] = q.value ?? "" }
-        let host = c.host ?? "claude"
-        if host == "toast" || host == "timer" { d["kind"] = host }
+        let host = (c.host ?? "claude").lowercased()
+        if host == "toast" || host == "timer" || host == "gemini" { d["kind"] = host }
         if d["source"] == nil { d["source"] = "code" }
         handleExternal(d)
     }

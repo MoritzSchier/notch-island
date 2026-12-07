@@ -12,11 +12,12 @@ The app is available in English and German.
 - **Calls** – WhatsApp, FaceTime, Discord, Zoom, Teams and others, with call timer and mute
 - **Notifications** – sender and the first lines of the message, stacked per app like on iPhone. By default only apps that matter show up (messengers, mail, Slack, Teams, calendar …); you can add others in settings
 - **Claude** – live progress, "reply ready", permission requests and multiple-choice questions you can answer in the notch, plus your usage limit. Works with Claude Desktop and Claude Code. If you run several agents in parallel, the Claude tab shows all sessions at a glance – which one is working, which one is waiting for you – and a click takes you there
+- **Gemini & Antigravity** – unified Gemini tab that combines Google Antigravity, Gemini CLI and the macOS Gemini app in one view, with live traffic lights per session, tool progress, elevated command approvals and multiple-choice questions right in the notch
 - **Shelf** – drag files onto the notch to keep them, share them, zip them, convert them (PDF, DOCX, JPEG, PNG, MP4, MP3 …) or make them smaller
 - **Timers and stopwatch**, your **next event** with a join button, and due **reminders**. If you have the Semester-Planer app installed, you can pick it as the source instead – lectures, exams and deadlines come straight from there (optional, the calendar stays the default)
 - **Color picker**, **audio device switching**, **battery details**, a camera **mirror**, **clipboard history** and a quick note
 
-There's also a calendar tab with the next 7 days (or your Semester-Planer, if you picked it). You can reorder and hide tabs, switch between them by swiping left or right with two fingers on the trackpad, change what each tab shows, and turn on a permanent black notch for screens that don't have one.
+There's also a calendar tab with the next 7 days (or your Semester-Planer, if you picked it). You can reorder and hide tabs, drag tabs onto either side of the notch (left or right), switch between them by swiping left or right with two fingers on the trackpad, change what each tab shows, and turn on a permanent black notch for screens that don't have one.
 
 ## Install
 

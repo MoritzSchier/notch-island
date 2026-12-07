@@ -14,8 +14,10 @@ struct SettingsView: View {
     @AppStorage(Prefs.showBluetooth) private var showBluetooth = true
     @AppStorage(Prefs.showCalendar) private var showCalendar = true
     @AppStorage(Prefs.showSessions) private var showSessions = true
+    @AppStorage(Prefs.showGeminiSessions) private var showGeminiSessions = true
     @AppStorage(Prefs.detectCalls) private var detectCalls = true
     @AppStorage(Prefs.detectClaude) private var detectClaude = true
+    @AppStorage(Prefs.detectGemini) private var detectGemini = true
     @AppStorage(Prefs.showDownloads) private var showDownloads = true
     @AppStorage(Prefs.showBadges) private var showBadges = true
     @AppStorage(Prefs.clipboardHistory) private var clipboardHistory = true
@@ -23,6 +25,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.showPrivacy) private var showPrivacy = true
     @AppStorage(Prefs.defaultTab) private var defaultTab = "auto"
     @AppStorage(Prefs.claudePrimary) private var claudePrimary = "auto"
+    @AppStorage(Prefs.geminiPrimary) private var geminiPrimary = "auto"
     @AppStorage(Prefs.showReminders) private var showReminders = true
     @AppStorage(Prefs.calendarSource) private var calendarSource = "calendar"
     @AppStorage(Prefs.showBanners) private var showBanners = true
@@ -38,6 +41,7 @@ struct SettingsView: View {
     @State private var fullDisk = NotificationDBMonitor.path != nil
     @State private var folders = Prefs.folders
     @State private var claudeMessage: String?
+    @State private var geminiMessage: String?
 
     @AppStorage("settingsPage") private var page = 0
     private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
@@ -90,7 +94,7 @@ struct SettingsView: View {
         (tr("Tabs"), "square.grid.2x2"),
         (tr("Mitteilungen"), "message.badge"),
         (tr("Aktivitäten"), "bell.badge"),
-        (tr("Claude"), "sparkle"),
+        (tr("Claude & Gemini"), "sparkles"),
         (tr("Berechtigungen"), "lock.shield"),
         (tr("Update"), "arrow.down.circle")
     ] }
@@ -161,6 +165,8 @@ struct SettingsView: View {
                 Toggle(tr("Anrufe (WhatsApp, Discord, FaceTime, Zoom, Teams …)"), isOn: $detectCalls)
                 Toggle(tr("Claude: Fortschritt & „Antwort bereit“"), isOn: $detectClaude)
                 Toggle(tr("Claude Code: Ampel pro Session"), isOn: $showSessions)
+                Toggle(tr("Gemini: Fortschritt & „Antwort bereit“"), isOn: $detectGemini)
+                Toggle(tr("Antigravity & Gemini CLI: Ampel pro Session"), isOn: $showGeminiSessions)
                 Toggle(tr("Nächster Termin (15 Min vorher)"), isOn: $showCalendar)
                 Toggle(calendarSource == "semesterplaner" && SemesterPlaner.isInstalled
                        ? tr("Fällige Fristen & Todos (Semester-Planer)") : tr("Fällige Erinnerungen (Apple Erinnerungen)"), isOn: $showReminders)
@@ -217,6 +223,26 @@ struct SettingsView: View {
                 Button(tr("Vorschau: Rückfrage mit Auswahl")) { ClaudeService.shared.demoQuestion() }
                 Text(tr("Erlaubnis-Anfragen und Rückfragen von Claude (z. B. „Welchen Weg möchtest du?“) erscheinen immer in der Notch – auch wenn Claude offen ist – mit denselben Antwortmöglichkeiten wie im Chat. Benötigt die Bedienungshilfen-Freigabe."))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section(tr("Gemini & Antigravity")) {
+                Picker(tr("Gemini als Haupt-Tab"), selection: $geminiPrimary) {
+                    ForEach(ClaudePrimaryMode.allCases) { m in Text(m.title).tag(m.rawValue) }
+                }
+                Text(tr("Zeigt Antigravity, Gemini CLI und die Gemini-App gemeinsam im Gemini-Tab – mit Ampel pro Session, Freigaben und Multiple-Choice-Rückfragen direkt in der Notch."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(tr("Mit Antigravity verbinden (Hooks, Freigaben, Rückfragen & MCP)")) {
+                    let out = GeminiService.connectAntigravity()
+                    geminiMessage = out + "\n" + tr("Neue Antigravity-Sitzungen erscheinen automatisch im Gemini-Tab.")
+                }
+                Button(tr("Mit Gemini CLI verbinden (Terminal: Ampel, Freigaben & MCP)")) {
+                    let out = GeminiService.connectGeminiCLI()
+                    geminiMessage = out + "\n" + tr("Neue Gemini-CLI-Sitzungen nutzen es automatisch.")
+                }
+                if let geminiMessage {
+                    Text(geminiMessage).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Button(tr("Vorschau: Gemini-Fortschritt abspielen")) { GeminiService.shared.demo() }
             }
             }
             .formStyle(.grouped)

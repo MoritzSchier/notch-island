@@ -14,8 +14,10 @@ struct CodeRequest {
 
     let id: String
     let kind: Kind
+    var provider: AIProvider = .claude
     let sessionId: String
     let source: String
+    var handbackLabel: String = ""
     // Erlaubnis
     var tool = ""
     var detail = ""
@@ -37,9 +39,11 @@ extension ClaudeService {
         guard UUID(uuidString: id) != nil, codeRequests[id] == nil,
               let data = try? Data(contentsOf: HookChannel.dir.appendingPathComponent("req-\(id).json")),
               let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let provider = AIProvider(rawValue: (d["provider"] as? String ?? "claude").lowercased()) ?? .claude
         let sessionId = d["sessionId"] as? String ?? ""
-        let source = Self.sessionLabel(sessionId: sessionId, cwd: d["cwd"] as? String ?? "")
-        var req = CodeRequest(id: id, kind: kind, sessionId: sessionId, source: source)
+        let handback = (d["handbackLabel"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ""
+        let source = Self.sessionLabel(provider: provider, sessionId: sessionId, cwd: d["cwd"] as? String ?? "", handback: handback)
+        var req = CodeRequest(id: id, kind: kind, provider: provider, sessionId: sessionId, source: source, handbackLabel: handback)
 
         switch kind {
         case .permission:
@@ -73,24 +77,25 @@ extension ClaudeService {
             if !HookChannel.isAlive(id) { t.invalidate(); self.dropExternal(id) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak self] in self?.dropExternal(id) }
-        applyPrompts(lastAXPrompts)
+        refreshPromptQueue()
     }
 
     // MARK: Darstellung
 
     func prompt(for r: CodeRequest) -> PermissionPrompt {
+        let backText = r.handbackLabel == "In Antigravity" ? tr("In Antigravity") : tr("Im Terminal")
         switch r.kind {
         case .permission:
             var options: [PermissionPrompt.Option] = [.init(id: 0, label: tr("Ablehnen"), role: .deny),
                                                       .init(id: 1, label: tr("Erlauben"), role: .allow)]
             if r.canAlways { options.append(.init(id: 2, label: tr("Immer erlauben"), role: .always)) }
-            options.append(.init(id: 3, label: tr("Im Terminal"), role: .other))
+            options.append(.init(id: 3, label: backText, role: .other))
             let what = r.detail.isEmpty ? r.tool : "\(r.tool): \(r.detail)"
             var info = r.description
             if r.canAlways, !r.ruleText.isEmpty {
                 info = (info.isEmpty ? "" : info + " · ") + tr("Immer gilt für ") + r.ruleText
             }
-            return PermissionPrompt(key: "ext|" + r.id, title: String(what.prefix(160)), detail: String(info.prefix(200)),
+            return PermissionPrompt(provider: r.provider, key: "ext|" + r.id, title: String(what.prefix(160)), detail: String(info.prefix(200)),
                                     options: options, sessionId: r.sessionId, source: r.source)
         case .question:
             let q = r.questions[min(r.index, r.questions.count - 1)]
@@ -101,10 +106,10 @@ extension ClaudeService {
                 let last = r.index == r.questions.count - 1
                 options.append(.init(id: 100, label: last ? tr("Absenden") : tr("Weiter"), role: .allow))
             }
-            options.append(.init(id: 101, label: tr("Im Terminal"), role: .deny))
+            options.append(.init(id: 101, label: backText, role: .deny))
             let progress = r.questions.count > 1 ? tr("\(r.index + 1) von \(r.questions.count)") : ""
             let detail = [q.header, q.multi ? tr("Mehrere Antworten möglich") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
-            return PermissionPrompt(kind: .question, key: "ext|" + r.id, title: String(q.text.prefix(220)), detail: detail,
+            return PermissionPrompt(provider: r.provider, kind: .question, key: "ext|" + r.id, title: String(q.text.prefix(220)), detail: detail,
                                     options: options, progress: progress, multi: q.multi,
                                     sessionId: r.sessionId, source: r.source, allowsText: true)
         }
@@ -126,7 +131,7 @@ extension ClaudeService {
             }
             finishCode(id, answer: Data(decision.utf8))
             if decision == "terminal" {
-                focusTerminal(sessionId: r.sessionId)
+                focusHookOwner(r)
             } else {
                 IslandModel.shared.show(Toast(symbol: decision == "deny" ? "hand.raised.slash.fill" : "checkmark.shield.fill",
                                               tint: decision == "deny" ? .red : .green, title: option.label,
@@ -148,7 +153,7 @@ extension ClaudeService {
                 advanceCode(r)
             case .deny, .always:
                 finishCode(id, answer: Data("{}".utf8))
-                focusTerminal(sessionId: r.sessionId)
+                focusHookOwner(r)
             }
         }
         haptic()
@@ -193,7 +198,7 @@ extension ClaudeService {
         lastPromptAt = Date()
         answeredAt = Date()
         permission = nil
-        applyPrompts(lastAXPrompts)
+        refreshPromptQueue()
         IslandModel.shared.setNeedsRecompute()
     }
 
@@ -211,9 +216,31 @@ extension ClaudeService {
         if let pid = SessionRegistry.load()[sessionId]?.pid { TerminalFocus.activateApp(owning: pid) }
     }
 
+    func focusHookOwner(_ r: CodeRequest) {
+        if r.provider == .gemini {
+            if let s = GeminiSessionStore.shared.sessions.first(where: { $0.sessionId == r.sessionId }) {
+                GeminiSessionStore.shared.focusSession(s)
+                return
+            }
+            if r.handbackLabel == "In Antigravity" || r.sessionId.hasPrefix("agy-") {
+                AppInfo.activate(Const.antigravityBundle)
+                return
+            }
+        }
+        focusTerminal(sessionId: r.sessionId)
+    }
+
     // MARK: Hilfen
 
-    static func sessionLabel(sessionId: String, cwd: String) -> String {
+    static func sessionLabel(provider: AIProvider = .claude, sessionId: String, cwd: String, handback: String = "") -> String {
+        if provider == .gemini {
+            if let s = GeminiSessionStore.shared.sessions.first(where: { $0.sessionId == sessionId }) {
+                return "\(s.sourceLabel) · \(s.displayName)"
+            }
+            let prefix = (handback == "In Antigravity" || sessionId.hasPrefix("agy-")) ? "Antigravity" : "Gemini CLI"
+            let name = (cwd as NSString).lastPathComponent
+            return name.isEmpty ? prefix : "\(prefix) · \(name)"
+        }
         if let s = SessionStore.shared.sessions.first(where: { $0.sessionId == sessionId }) { return s.displayName }
         let name = (cwd as NSString).lastPathComponent
         return name.isEmpty ? "Claude Code" : name

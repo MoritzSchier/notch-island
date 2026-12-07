@@ -116,6 +116,7 @@ struct DesktopSessionsView: View {
 
 struct DesktopSessionRow: View {
     let session: DesktopSession
+    var accent: Color = .claude
 
     var body: some View {
         HStack(spacing: 8) {
@@ -148,7 +149,7 @@ struct DesktopSessionRow: View {
     private var color: Color {
         switch session.state {
         case .waiting: return .yellow
-        case .running: return .claude
+        case .running: return accent
         case .done: return .green
         }
     }

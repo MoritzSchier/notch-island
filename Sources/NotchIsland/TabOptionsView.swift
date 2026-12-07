@@ -11,9 +11,10 @@ enum Opt {
     static let timerSound = "opt.timer.sound"
     static let timerAlarmSeconds = "opt.timer.alarmSeconds"
     static let timerPresets = "opt.timer.presets"
-    // Claude
+    // Claude & Gemini
     static let claudeUsage = "opt.claude.usage"
     static let claudeSound = "opt.claude.sound"
+    static let geminiSound = "opt.gemini.sound"
     // Farben
     static let colorHex = "opt.colors.hex"
     static let colorRGB = "opt.colors.rgb"
@@ -41,7 +42,7 @@ enum Opt {
         UserDefaults.standard.register(defaults: [
             homeMedia: true, homeVolume: true, homeUpNext: true,
             timerSound: "Glass", timerAlarmSeconds: 25.0, timerPresets: "1,3,5,10,15,25,45,60",
-            claudeUsage: true, claudeSound: true,
+            claudeUsage: true, claudeSound: true, geminiSound: true,
             colorHex: true, colorRGB: true, colorBin: true, colorHSL: true, colorSwiftUI: true,
             sysBattery: true, sysBluetooth: true, sysSliders: true,
             shelfMax: 60,
@@ -154,6 +155,16 @@ struct TabOrderList: View {
                         .toggleStyle(.checkbox)
                         .disabled(t == .home)
                         Spacer()
+                        Button {
+                            withAnimation { model.setRightTab(t, !model.isRightTab(t)) }
+                        } label: {
+                            Text(model.isRightTab(t) ? tr("Rechts") : tr("Links"))
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                        }
+                        .buttonStyle(.borderless)
+                        .help(tr("Seite neben der Notch wechseln (Links / Rechts)"))
                         if showOptions != nil {
                             Button { toggleExpanded(t) } label: {
                                 Label(tr("Optionen"), systemImage: expanded.contains(t) ? "chevron.up" : "slider.horizontal.3")
@@ -193,7 +204,9 @@ struct TabOptionsView: View {
     @AppStorage(Opt.timerPresets) private var presets = "1,3,5,10,15,25,45,60"
     @AppStorage(Opt.claudeUsage) private var claudeUsage = true
     @AppStorage(Opt.claudeSound) private var claudeSound = true
+    @AppStorage(Opt.geminiSound) private var geminiSound = true
     @AppStorage(Prefs.claudePrimary) private var claudePrimary = "auto"
+    @AppStorage(Prefs.geminiPrimary) private var geminiPrimary = "auto"
     @AppStorage(Prefs.calendarSource) private var calendarSource = "calendar"
     @AppStorage(Opt.colorHex) private var cHex = true
     @AppStorage(Opt.colorRGB) private var cRGB = true
@@ -257,6 +270,13 @@ struct TabOptionsView: View {
             }
             Toggle(tr("Nutzungslimit anzeigen"), isOn: $claudeUsage)
             Toggle(tr("Ton, wenn Claude fertig ist"), isOn: $claudeSound)
+        case .gemini:
+            Picker(tr("Gemini als Haupt-Tab"), selection: $geminiPrimary) {
+                ForEach(ClaudePrimaryMode.allCases) { m in Text(m.title).tag(m.rawValue) }
+            }
+            Toggle(tr("Ton, wenn Gemini fertig ist"), isOn: $geminiSound)
+            Text(tr("Bündelt Antigravity, Gemini CLI und die Gemini-App gemeinsam in einer Übersicht."))
+                .font(.caption).foregroundStyle(.secondary)
         case .colors:
             Toggle("HEX", isOn: $cHex)
             Toggle("RGB", isOn: $cRGB)
@@ -349,7 +369,11 @@ struct NotificationOptionsView: View {
                     }
                 }
             }
-            let others = Opt.seenApps.filter { Opt.knownApp(for: $0) == nil && $0.lowercased() != Const.claudeBundle.lowercased() }
+            let others = Opt.seenApps.filter {
+                Opt.knownApp(for: $0) == nil
+                    && $0.lowercased() != Const.claudeBundle.lowercased()
+                    && $0.lowercased() != Const.geminiBundle.lowercased()
+            }
             Section {
                 if others.isEmpty {
                     Text(tr("Sobald andere Apps Mitteilungen schicken, erscheinen sie hier.")).foregroundStyle(.secondary)

@@ -100,13 +100,20 @@ struct CompactLeading: View {
     let kind: ActivityKind
     var small = false
     @ObservedObject var claude = ClaudeService.shared
+    @ObservedObject var gemini = GeminiService.shared
     @ObservedObject var media = MediaController.shared
     @ObservedObject var calls = CallMonitor.shared
     @ObservedObject var sessionStore = SessionStore.shared
+    @ObservedObject var geminiStore = GeminiSessionStore.shared
 
     private var isWorking: Bool {
         if claude.current?.state == .running { return true }
         return sessionStore.sessions.contains { sessionStore.displayStatus($0) == .working }
+    }
+
+    private var isGeminiWorking: Bool {
+        if gemini.current?.state == .running { return true }
+        return geminiStore.sessions.contains { geminiStore.displayStatus($0) == .working }
     }
 
     var body: some View {
@@ -134,6 +141,17 @@ struct CompactLeading: View {
                             .background(Capsule().fill(Color.claude))
                     }
                 }
+            case .gemini, .geminiSessions:
+                HStack(spacing: 2) {
+                    GeminiGlyph(size: small ? 12 : 14, spinning: isGeminiWorking)
+                    if !small, kind == .gemini, gemini.activeSessionCount > 1 {
+                        Text("\(gemini.activeSessionCount)")
+                            .font(.system(size: 9, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 3.5).padding(.vertical, 0.5)
+                            .background(Capsule().fill(Color.gemini))
+                    }
+                }
             case .meeting:
                 Image(systemName: "calendar").foregroundStyle(.red)
             case .download:
@@ -158,6 +176,7 @@ struct CompactTrailing: View {
     @ObservedObject var calls = CallMonitor.shared
     @ObservedObject var timers = TimerService.shared
     @ObservedObject var claude = ClaudeService.shared
+    @ObservedObject var gemini = GeminiService.shared
     @ObservedObject var cal = CalendarService.shared
     @ObservedObject var downloads = DownloadMonitor.shared
 
@@ -194,6 +213,17 @@ struct CompactTrailing: View {
                 }
             case .sessions:
                 SessionDots()
+            case .gemini:
+                if let p = gemini.current?.effectiveProgress {
+                    ProgressRing(progress: p, color: .gemini, lineWidth: 2.5).frame(width: 15, height: 15)
+                } else {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        Text(formatDuration(ctx.date.timeIntervalSince(gemini.current?.startedAt ?? ctx.date)))
+                            .foregroundStyle(Color.gemini)
+                    }
+                }
+            case .geminiSessions:
+                GeminiSessionDots()
             case .meeting:
                 TimelineView(.periodic(from: .now, by: 15)) { ctx in
                     Text(cal.soon.map { CalendarService.shortCountdown(to: $0.start, now: ctx.date) } ?? "")
@@ -420,6 +450,11 @@ struct ToastView: View {
             ClaudeMark(size: 17)
                 .frame(width: 32, height: 32)
                 .background(Circle().fill(Color.claude.opacity(0.18)))
+        } else if toast.symbol == "sparkles" && toast.tint == .gemini {
+            // Gemini-/Antigravity-Hinweise mit Gemini-Logo
+            GeminiMark(size: 17)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.gemini.opacity(0.18)))
         } else {
             Image(systemName: toast.symbol)
                 .font(.system(size: 15, weight: .semibold))

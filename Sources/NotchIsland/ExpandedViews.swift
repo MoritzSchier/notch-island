@@ -17,6 +17,7 @@ struct ExpandedView: View {
                     case .shelf: ShelfView().transition(.opacity)
                     case .timer: TimerTabView().transition(.opacity)
                     case .claude: ClaudeTabView().transition(.opacity)
+                    case .gemini: GeminiTabView().transition(.opacity)
                     case .web: WebTabView().transition(.opacity)
                     case .colors: ColorTabView().transition(.opacity)
                     case .mirror: MirrorTabView().transition(.opacity)
@@ -41,39 +42,73 @@ struct HeaderBar: View {
     @ObservedObject var battery = BatteryMonitor.shared
     @ObservedObject var claude = ClaudeService.shared
     @ObservedObject var sessions = SessionStore.shared
+    @ObservedObject var gemini = GeminiService.shared
+    @ObservedObject var geminiSessions = GeminiSessionStore.shared
     @ObservedObject var shelf = ShelfStore.shared
 
     var body: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 1) {
-                ForEach(model.orderedTabs) { t in
-                    TabButton(tab: t, dot: dot(for: t))
-                }
-            }
-            .coordinateSpace(name: "tabbar")
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Color.clear.frame(width: model.notchSize.width)
-            HStack(spacing: 6) {
-                if battery.hasBattery {
-                    HStack(spacing: 5) {
-                        Text(tr("\(Int((battery.level * 100).rounded())) %"))
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Color.white.opacity(0.7))
-                        BatteryIcon(level: battery.level, charging: battery.onAC && (battery.details?.chargingHW ?? battery.isCharging), width: 22)
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                // Dezenter Hinweis für den leeren Flügel, während ein Tab gezogen wird
+                if model.draggingTab != nil {
+                    if model.rightOrderedTabs.isEmpty {
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .frame(width: 44, height: 20)
+                            .offset(x: rightOrigin(width: w))
+                    } else if model.leftTabs.isEmpty {
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .frame(width: 44, height: 20)
+                            .offset(x: 14)
                     }
-                    .padding(.trailing, 4)
                 }
-                IconButton(symbol: model.pinned ? "pin.fill" : "pin", active: model.pinned, help: tr("Geöffnet lassen")) {
-                    model.pinned.toggle()
+
+                // Eine gemeinsame ForEach für links & rechts, damit DragGesture beim Ziehen über die Notch nie abbricht
+                ForEach(model.orderedTabs) { t in
+                    TabButton(tab: t, dot: dot(for: t), headerWidth: w)
+                        .offset(x: tabX(for: t, width: w))
                 }
-                SettingsPill {
-                    (NSApp.delegate as? AppDelegate)?.openSettings()
+
+                HStack(spacing: 4) {
+                    Spacer(minLength: 0)
+                    if battery.hasBattery {
+                        HStack(spacing: 4) {
+                            Text(tr("\(Int((battery.level * 100).rounded())) %"))
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.7))
+                            BatteryIcon(level: battery.level, charging: battery.onAC && (battery.details?.chargingHW ?? battery.isCharging), width: 21)
+                        }
+                        .padding(.trailing, 2)
+                    }
+                    IconButton(symbol: model.pinned ? "pin.fill" : "pin", active: model.pinned, help: tr("Geöffnet lassen")) {
+                        model.pinned.toggle()
+                    }
+                    SettingsPill {
+                        (NSApp.delegate as? AppDelegate)?.openSettings()
+                    }
                 }
+                .padding(.trailing, 14)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(width: w, height: geo.size.height, alignment: .leading)
+            .padding(.top, 2)
+            .coordinateSpace(name: "headerbar")
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 2)
+    }
+
+    private func rightOrigin(width: CGFloat) -> CGFloat {
+        width / 2 + model.notchSize.width / 2 + 8
+    }
+
+    private func tabX(for t: IslandTab, width: CGFloat) -> CGFloat {
+        if let i = model.leftTabs.firstIndex(of: t) {
+            return 14 + CGFloat(i) * TabButton.slot
+        }
+        if let j = model.rightOrderedTabs.firstIndex(of: t) {
+            return rightOrigin(width: width) + CGFloat(j) * TabButton.slot
+        }
+        return 14
     }
 
     private func dot(for t: IslandTab) -> Color? {
@@ -82,6 +117,11 @@ struct HeaderBar: View {
             if sessions.sessions.contains(where: { sessions.displayStatus($0) == .blocked }) { return SessionStatus.blocked.color }
             if claude.current != nil || sessions.sessions.contains(where: { sessions.displayStatus($0) == .working }) { return .claude }
             if sessions.sessions.contains(where: { sessions.displayStatus($0) == .done }) { return SessionStatus.done.color }
+            return nil
+        case .gemini:
+            if geminiSessions.sessions.contains(where: { geminiSessions.displayStatus($0) == .blocked }) { return SessionStatus.blocked.color }
+            if gemini.current != nil || geminiSessions.sessions.contains(where: { geminiSessions.displayStatus($0) == .working }) { return .gemini }
+            if geminiSessions.sessions.contains(where: { geminiSessions.displayStatus($0) == .done }) { return SessionStatus.done.color }
             return nil
         case .timer: return TimerService.shared.hasActive ? .orange : nil
         case .shelf: return shelf.items.isEmpty ? nil : .blue
@@ -93,6 +133,7 @@ struct HeaderBar: View {
 struct TabButton: View {
     let tab: IslandTab
     var dot: Color?
+    var headerWidth: CGFloat = 700
     @ObservedObject var model = IslandModel.shared
     @State private var hover = false
     static let slot: CGFloat = 24   // Breite + Abstand eines Tabs
@@ -103,6 +144,8 @@ struct TabButton: View {
         Group {
             if tab == .claude {
                 ClaudeLogo().frame(width: 12.5, height: 12.5)
+            } else if tab == .gemini {
+                GeminiLogo().frame(width: 12.5, height: 12.5)
             } else {
                 Image(systemName: tab.icon).font(.system(size: 11.5, weight: .semibold))
             }
@@ -114,23 +157,29 @@ struct TabButton: View {
                 if let dot { Circle().fill(dot).frame(width: 5, height: 5).offset(x: -2, y: 2) }
             }
             .scaleEffect(dragging ? 1.15 : 1)
+            .zIndex(dragging ? 10 : 0)
             .contentShape(Capsule())
             .onTapGesture {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { model.tab = tab }
             }
             .onHover { hover = $0 }
             .help(tab.title + tr(" · zum Umsortieren ziehen"))
-            // Eigenes Ziehen innerhalb der Insel (kein System-Drag) → löst kein Mission Control o. Ä. aus
+            // Eigenes Ziehen innerhalb der gesamten Kopfzeile (links ↔ rechts über die Notch)
             .gesture(
-                DragGesture(minimumDistance: 5, coordinateSpace: .named("tabbar"))
+                DragGesture(minimumDistance: 5, coordinateSpace: .named("headerbar"))
                     .onChanged { v in
                         if model.draggingTab == nil { model.draggingTab = tab; haptic() }
-                        let tabs = model.orderedTabs
-                        let target = max(0, min(tabs.count - 1, Int(v.location.x / Self.slot)))
-                        if tabs[target] != tab {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { model.moveTab(tab, to: tabs[target]) }
-                            haptic()
+                        let midX = headerWidth / 2
+                        let rightStart = midX + model.notchSize.width / 2 + 8
+                        let rightSide = v.location.x >= midX
+                        let rawSlot = rightSide
+                            ? Int(((v.location.x - rightStart) / Self.slot).rounded(.down))
+                            : Int(((v.location.x - 14) / Self.slot).rounded(.down))
+                        var changed = false
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            changed = model.placeTab(tab, rightSide: rightSide, index: rawSlot)
                         }
+                        if changed { haptic() }
                     }
                     .onEnded { _ in model.draggingTab = nil }
             )
@@ -577,34 +626,23 @@ struct QuickTiles: View {
 }
 
 
-/// Gut sichtbarer Einstellungen-Knopf in der Kopfzeile (Symbol + Wort, hebt sich beim Zeigen hervor)
+/// Kompakter Einstellungen-Knopf in der Kopfzeile (nur Zahnrad, passend zur Pin-Größe → Platz für Tabs rechts der Notch)
 struct SettingsPill: View {
     var action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
-            // Passt der Text nicht hin (schmale Tabs), nur das Zahnrad zeigen
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 5) {
-                    gear
-                    Text(tr("Einstellungen")).font(.system(size: 11, weight: .semibold)).lineLimit(1).fixedSize()
-                }
-                gear
-            }
-            .foregroundStyle(hover ? Color.black : Color.white)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Capsule().fill(hover ? Color.white : Color.white.opacity(0.16)))
-            .contentShape(Capsule())
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 11.5, weight: .semibold))
+                .rotationEffect(.degrees(hover ? 60 : 0))
+                .foregroundStyle(hover ? Color.black : Color.white.opacity(0.75))
+                .frame(width: 26, height: 22)
+                .background(Capsule().fill(hover ? Color.white : Color.white.opacity(0.11)))
+                .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle())
         .onHover { h in withAnimation(.easeOut(duration: 0.18)) { hover = h } }
         .help(tr("Einstellungen öffnen"))
-    }
-
-    private var gear: some View {
-        Image(systemName: "gearshape.fill")
-            .font(.system(size: 12, weight: .semibold))
-            .rotationEffect(.degrees(hover ? 60 : 0))
     }
 }
