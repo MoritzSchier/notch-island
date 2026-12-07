@@ -372,7 +372,8 @@ final class IslandModel: ObservableObject {
                 let hasStandaloneTask = ClaudeService.hasStandaloneTask(
                     current: ClaudeService.shared.current,
                     codeSessions: SessionStore.shared.sessions,
-                    displayStatus: { SessionStore.shared.displayStatus($0) }
+                    displayStatus: { SessionStore.shared.displayStatus($0) },
+                    desktopSessions: ClaudeService.shared.desktopSessions
                 )
                 // Kopfzeile + Abstand oben + Liste + Abstände + Fußzeile (+ Nutzungsleiste), Fenster ist max. 380 hoch
                 let extra: CGFloat = hasStandaloneTask ? 118 : 0
@@ -481,6 +482,76 @@ final class IslandModel: ObservableObject {
         }
     }
 
+    /// Ordnet Claude- und Gemini-Aktivitäten nach echter Dringlichkeit (Blockiert > Aktiv arbeitend > Fertig)
+    /// statt pauschal immer Claude vor Gemini zu setzen. Bei gleicher Dringlichkeit gewinnt die aktive App im Vordergrund.
+    static func prioritizeAIActivities(
+        claudeStandaloneActive: Bool,
+        claudeStandaloneWaiting: Bool,
+        claudeCodeStatus: SessionStatus?,
+        geminiDesktopActive: Bool,
+        geminiDesktopWaiting: Bool,
+        geminiSessionStatus: SessionStatus?,
+        frontmostBundleID: String?
+    ) -> [ActivityKind] {
+        let geminiFront = frontmostBundleID == Const.antigravityBundle || frontmostBundleID == Const.geminiBundle
+
+        func tier(standalone: Bool, standaloneWaiting: Bool, session: SessionStatus?) -> Int? {
+            if (standalone && standaloneWaiting) || session == .blocked { return 0 }
+            if standalone || session == .working { return 1 }
+            if session == .done { return 2 }
+            return nil
+        }
+
+        let claudeTier = tier(standalone: claudeStandaloneActive, standaloneWaiting: claudeStandaloneWaiting, session: claudeCodeStatus)
+        let geminiTier = tier(standalone: geminiDesktopActive, standaloneWaiting: geminiDesktopWaiting, session: geminiSessionStatus)
+
+        var claudeKinds: [ActivityKind] = []
+        if claudeCodeStatus == .blocked {
+            claudeKinds.append(.sessions)
+            if claudeStandaloneActive { claudeKinds.append(.claude) }
+        } else if claudeStandaloneActive {
+            claudeKinds.append(.claude)
+            if claudeCodeStatus != nil { claudeKinds.append(.sessions) }
+        } else if claudeCodeStatus != nil {
+            claudeKinds.append(.sessions)
+        }
+
+        var geminiKinds: [ActivityKind] = []
+        if geminiSessionStatus == .blocked {
+            geminiKinds.append(.geminiSessions)
+            if geminiDesktopActive { geminiKinds.append(.gemini) }
+        } else if geminiDesktopActive && geminiSessionStatus == .working {
+            if frontmostBundleID == Const.geminiBundle {
+                geminiKinds.append(contentsOf: [.gemini, .geminiSessions])
+            } else {
+                geminiKinds.append(contentsOf: [.geminiSessions, .gemini])
+            }
+        } else if geminiDesktopActive {
+            geminiKinds.append(.gemini)
+            if geminiSessionStatus != nil { geminiKinds.append(.geminiSessions) }
+        } else if geminiSessionStatus != nil {
+            geminiKinds.append(.geminiSessions)
+        }
+
+        switch (claudeTier, geminiTier) {
+        case (nil, nil): return []
+        case (_?, nil): return claudeKinds
+        case (nil, _?): return geminiKinds
+        case let (ct?, gt?):
+            if gt < ct || (gt == ct && geminiFront) {
+                return geminiKinds + claudeKinds
+            }
+            return claudeKinds + geminiKinds
+        }
+    }
+
+    private static func highestStatus(_ statuses: [SessionStatus]) -> SessionStatus? {
+        if statuses.contains(.blocked) { return .blocked }
+        if statuses.contains(.working) { return .working }
+        if statuses.contains(.done) { return .done }
+        return nil
+    }
+
     func recompute() {
         var a: [ActivityKind] = []
         if ClaudeService.shared.permission != nil { a.append(.permission) }
@@ -489,19 +560,33 @@ final class IslandModel: ObservableObject {
             if calls.ringing != nil { a.append(.ringing) }
             if calls.active != nil { a.append(.call) }
         }
-        let sessionsActive = Prefs.on(Prefs.showSessions) && SessionStore.shared.hasActivity
-        let explicitTask = ClaudeService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
-        if ClaudeService.shared.current != nil && ClaudeService.shared.isPrimary && (!sessionsActive || explicitTask) {
-            a.append(.claude)
-        }
-        if sessionsActive { a.append(.sessions) }
+        let claudeStatuses = Prefs.on(Prefs.showSessions)
+            ? SessionStore.shared.sessions.map { SessionStore.shared.displayStatus($0) }
+            : []
+        let claudeCodeStatus = Self.highestStatus(claudeStatuses)
+        let claudeStandalone = ClaudeService.shared.isPrimary && ClaudeService.hasStandaloneTask(
+            current: ClaudeService.shared.current,
+            codeSessions: SessionStore.shared.sessions,
+            displayStatus: { SessionStore.shared.displayStatus($0) },
+            desktopSessions: ClaudeService.shared.desktopSessions
+        )
 
-        let geminiSessionsActive = Prefs.on(Prefs.showGeminiSessions) && GeminiSessionStore.shared.hasActivity
-        let explicitGeminiTask = GeminiService.shared.current.map { $0.source != .desktop || !$0.steps.isEmpty } ?? false
-        if GeminiService.shared.current != nil && GeminiService.shared.isPrimary && (!geminiSessionsActive || explicitGeminiTask) {
-            a.append(.gemini)
-        }
-        if geminiSessionsActive { a.append(.geminiSessions) }
+        let geminiStatuses = Prefs.on(Prefs.showGeminiSessions)
+            ? GeminiSessionStore.shared.sessions.map { GeminiSessionStore.shared.displayStatus($0) }
+            : []
+        let geminiSessionStatus = Self.highestStatus(geminiStatuses)
+        let geminiStandalone = GeminiService.shared.current != nil && GeminiService.shared.isPrimary
+
+        let aiActivities = Self.prioritizeAIActivities(
+            claudeStandaloneActive: claudeStandalone,
+            claudeStandaloneWaiting: ClaudeService.shared.current?.state == .waiting,
+            claudeCodeStatus: claudeCodeStatus,
+            geminiDesktopActive: geminiStandalone,
+            geminiDesktopWaiting: GeminiService.shared.current?.state == .waiting,
+            geminiSessionStatus: geminiSessionStatus,
+            frontmostBundleID: AppInfo.frontmost
+        )
+        a.append(contentsOf: aiActivities)
 
         if TimerService.shared.hasActive { a.append(.timer) }
         if ClaudeService.shared.current != nil && !a.contains(.claude) { a.append(.claude) }
@@ -717,29 +802,49 @@ final class IslandModel: ObservableObject {
     /// Normales Öffnen: Claude, wenn es gerade Haupt-Tab ist; sonst der zuletzt geöffnete Tab
     /// (war das Claude, geht es auf Start).
     func defaultTab() -> IslandTab {
-        // „Claude / Gemini als Haupt-Tab“: wartende Sessions zuerst, dann aktuell in der Notch sichtbare bzw. laufende Aufgaben
+        // „Claude / Gemini als Haupt-Tab“: blockierte zuerst, dann aktiv arbeitende, erst danach fertige Pille
         let claude = ClaudeService.shared
         let gemini = GeminiService.shared
-        let claudeBlocked = isVisible(.claude) && claude.primaryMode != .off
-            && SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .blocked }
-        let geminiBlocked = isVisible(.gemini) && gemini.primaryMode != .off
-            && GeminiSessionStore.shared.sessions.contains { GeminiSessionStore.shared.displayStatus($0) == .blocked }
+        let front = AppInfo.frontmost
+        let geminiFront = front == Const.antigravityBundle || front == Const.geminiBundle
+
+        let claudeEligible = isVisible(.claude) && claude.primaryMode != .off
+        let geminiEligible = isVisible(.gemini) && gemini.primaryMode != .off
+
+        let claudeBlocked = claudeEligible && (
+            claude.current?.state == .waiting
+                || SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .blocked }
+        )
+        let geminiBlocked = geminiEligible && (
+            gemini.current?.state == .waiting
+                || GeminiSessionStore.shared.sessions.contains { GeminiSessionStore.shared.displayStatus($0) == .blocked }
+        )
+        if claudeBlocked && geminiBlocked { return geminiFront ? .gemini : .claude }
         if claudeBlocked { return .claude }
         if geminiBlocked { return .gemini }
 
-        // Zeigt die kompakte Notch gerade direkt Claude oder Gemini, beim Öffnen genau diesen Tab nach vorn holen
-        if case .compact(let k) = presentation {
-            if (k == .claude || k == .sessions), isVisible(.claude), claude.primaryMode != .off { return .claude }
-            if (k == .gemini || k == .geminiSessions), isVisible(.gemini), gemini.primaryMode != .off { return .gemini }
+        let claudeWorking = claudeEligible && (
+            claude.isPrimary || claude.current != nil
+                || SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .working }
+        )
+        let geminiWorking = geminiEligible && (
+            gemini.isPrimary || gemini.current != nil
+                || GeminiSessionStore.shared.sessions.contains { GeminiSessionStore.shared.displayStatus($0) == .working }
+        )
+        if claudeWorking && geminiWorking {
+            if case .compact(let k) = presentation {
+                if k == .gemini || k == .geminiSessions { return .gemini }
+                if k == .claude || k == .sessions { return .claude }
+            }
+            return geminiFront ? .gemini : .claude
         }
+        if claudeWorking { return .claude }
+        if geminiWorking { return .gemini }
 
-        if isVisible(.claude), claude.primaryMode != .off {
-            let working = SessionStore.shared.sessions.contains { SessionStore.shared.displayStatus($0) == .working }
-            if claude.isPrimary || claude.current != nil || working { return .claude }
-        }
-        if isVisible(.gemini), gemini.primaryMode != .off {
-            let working = GeminiSessionStore.shared.sessions.contains { GeminiSessionStore.shared.displayStatus($0) == .working }
-            if gemini.isPrimary || gemini.current != nil || working { return .gemini }
+        // Niemand arbeitet gerade, aber die kompakte Notch zeigt noch eine frisch fertige Session
+        if case .compact(let k) = presentation {
+            if (k == .claude || k == .sessions), claudeEligible { return .claude }
+            if (k == .gemini || k == .geminiSessions), geminiEligible { return .gemini }
         }
         if let t = lastTab { return (t == .claude || t == .gemini) ? .home : t }
         if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"),

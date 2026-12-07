@@ -122,6 +122,9 @@ enum DevBridge {
         case "perm": ClaudeService.shared.demoPermission()
         case "permclear": ClaudeService.shared.openClaudeForPermission(); ClaudeService.shared.permissionIsDemo = false
         case "axdump": log("AX=\(AXIsProcessTrusted()) perm=\(String(describing: ClaudeService.shared.permission?.options.map(\.label))) Claude-Knöpfe: " + ClaudeService.shared.lastButtonLabels.joined(separator: " | "))
+        case "geminiax":
+            let gs = GeminiSessionStore.shared.sessions.map { "\($0.sessionId):\($0.status.rawValue)(\($0.tool ?? "-"))" }.joined(separator: ", ")
+            log("AX=\(AXIsProcessTrusted()) geminiCurrent=\(String(describing: GeminiService.shared.current?.title)) geminiSessions=[\(gs)] Gemini-Knöpfe: " + GeminiService.shared.lastButtonLabels.joined(separator: " | "))
         case "caldump":
             let cal = CalendarService.shared
             cal.refresh()
@@ -135,18 +138,25 @@ enum DevBridge {
                 log("Aufgabe: \(t.due) \(t.title) · \(t.tag ?? "-")")
             }
         case "state":
-            log("presentation=\(model.presentation) tab=\(model.tab.rawValue) activities=\(model.activities) media=\(String(describing: MediaController.shared.now)) inputs=\(AudioProcessMonitor.shared.inputApps) outputs=\(AudioProcessMonitor.shared.outputApps) claude=\(String(describing: ClaudeService.shared.current)) sessions=\(SessionStore.shared.sessions.count) badges=\(DockBadgeMonitor.shared.badges.count) cal=\(CalendarService.shared.authorized)")
+            log("presentation=\(model.presentation) tab=\(model.tab.rawValue) activities=\(model.activities) media=\(String(describing: MediaController.shared.now)) inputs=\(AudioProcessMonitor.shared.inputApps) outputs=\(AudioProcessMonitor.shared.outputApps) claude=\(String(describing: ClaudeService.shared.current)) sessions=\(SessionStore.shared.sessions.count) gemini=\(String(describing: GeminiService.shared.current)) geminiSessions=\(GeminiSessionStore.shared.sessions.count) badges=\(DockBadgeMonitor.shared.badges.count) cal=\(CalendarService.shared.authorized)")
         case "snap":
             let delay = parts.count > 1 ? Double(parts[1]) ?? 0.8 : 0.8
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { snapshot(name: parts.count > 2 ? parts[2] : "snap") }
         case "axtree":
-            // axtree <Sekunden> – Bedienungshilfen-Baum der Claude-App nach kurzer Wartezeit in axtree.txt
-            let delay = parts.count > 1 ? Double(parts[1]) ?? 0 : 0
+            // axtree [gemini] [Sekunden] – Bedienungshilfen-Baum der Claude- bzw. Gemini-App in axtree[_gemini].txt
+            let isGemini = parts.count > 1 && parts[1].lowercased() == "gemini"
+            let delayArg = isGemini ? (parts.count > 2 ? parts[2] : nil) : (parts.count > 1 ? parts[1] : nil)
+            let delay = delayArg.flatMap(Double.init) ?? 0
+            let bundleID = isGemini ? Const.geminiBundle : Const.claudeBundle
+            let filename = isGemini ? "axtree_gemini.txt" : "axtree.txt"
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Const.claudeBundle).first else { return }
+                guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
+                    log("\(filename) nicht geschrieben – \(bundleID) läuft nicht")
+                    return
+                }
                 let txt = AXDump.tree(AXUIElementCreateApplication(app.processIdentifier), maxNodes: 9000)
-                try? txt.write(to: dir.appendingPathComponent("axtree.txt"), atomically: true, encoding: .utf8)
-                log("axtree.txt geschrieben (\(txt.count) Zeichen)")
+                try? txt.write(to: dir.appendingPathComponent(filename), atomically: true, encoding: .utf8)
+                log("\(filename) geschrieben (\(txt.count) Zeichen)")
             }
         case "axwatch":
             // axwatch <Sekunden> – schreibt den Claude-Baum jedes Mal, wenn sich die Knöpfe ändern (axwatch_N.txt)

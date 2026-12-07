@@ -662,5 +662,6 @@ extension Loc {
         "Links": "Left",
         "Rechts": "Right",
         "Seite neben der Notch wechseln (Links / Rechts)": "Switch side next to the notch (Left / Right)",
+        "%@ Chats aktiv": "%@ chats active",
     ]
 }

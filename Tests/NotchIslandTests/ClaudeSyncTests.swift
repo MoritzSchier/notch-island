@@ -746,4 +746,56 @@ final class ClaudeSyncTests: XCTestCase {
         XCTAssertTrue(claude.isPrimary)
         XCTAssertEqual(model.defaultTab(), .claude, "Opening island while Claude is running must bring Claude tab to foreground")
     }
+
+    func testClaudeDesktopChatSwitchingAndSidebarDetectionHelpers() {
+        // 1) AXWebArea title cleaning
+        XCTAssertEqual(ClaudeService.cleanChatTitle("Dynamic Island Mac-App - Claude"), "Dynamic Island Mac-App")
+        XCTAssertEqual(ClaudeService.cleanChatTitle("Reiseplan — Claude"), "Reiseplan")
+        XCTAssertNil(ClaudeService.cleanChatTitle("Claude"))
+        XCTAssertNil(ClaudeService.cleanChatTitle("   "))
+
+        // 2) Sidebar AXApplicationStatus recognition (DE + EN)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Läuft"), .running)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Running"), .running)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Generating"), .running)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Wartet"), .waiting)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Blockiert"), .waiting)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Needs input"), .waiting)
+        // Must NOT false-positive on finished/ready/connection badges
+        XCTAssertNil(ClaudeService.sidebarStatus(from: "Fertig"))
+        XCTAssertNil(ClaudeService.sidebarStatus(from: "Abgeschlossen"))
+        XCTAssertNil(ClaudeService.sidebarStatus(from: "Bereit zur Überprüfung"))
+        XCTAssertNil(ClaudeService.sidebarStatus(from: "Completed"))
+        XCTAssertNil(ClaudeService.sidebarStatus(from: "MacBook Pro von Moritz, Verbunden"))
+
+        // 3) Main-pane streaming indicators (survive Settings modal covering Stop button)
+        XCTAssertTrue(ClaudeService.isStreamingIndicator(subrole: "AXDocumentArticle", description: "Nachricht wird gestreamt", statusText: nil))
+        XCTAssertTrue(ClaudeService.isStreamingIndicator(subrole: "AXApplicationStatus", description: nil, statusText: "Claude antwortet"))
+        XCTAssertTrue(ClaudeService.isStreamingIndicator(subrole: "AXApplicationStatus", description: "Claude is responding", statusText: nil))
+        XCTAssertFalse(ClaudeService.isStreamingIndicator(subrole: "AXDocumentArticle", description: "Nachricht 32 von 34", statusText: nil))
+
+        // 4) Simultaneous normal chat + active Claude Code session inside Claude Desktop -> BOTH must be visible
+        let now = Date()
+        let desktopTask = ClaudeTask(source: .desktop, title: "Normaler Chat", state: .running, startedAt: now)
+        var activeDesktopCode = ClaudeSession(
+            sessionId: "desktop-code-1",
+            status: .working,
+            project: "NotchIsland",
+            cwd: "/tmp/ni",
+            startedAt: now,
+            updatedAt: now,
+            title: "NotchIsland"
+        )
+        activeDesktopCode.entrypoint = "claude-desktop"
+        let normalDesktopSession = DesktopSession(id: "desktop:Normaler Chat", name: "Normaler Chat", state: .running)
+        XCTAssertTrue(
+            ClaudeService.hasStandaloneTask(
+                current: desktopTask,
+                codeSessions: [activeDesktopCode],
+                displayStatus: { $0.status },
+                desktopSessions: [normalDesktopSession]
+            ),
+            "Normal background chat running alongside a Claude Desktop Code session must remain visible"
+        )
+    }
 }

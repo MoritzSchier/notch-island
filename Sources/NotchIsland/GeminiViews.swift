@@ -34,7 +34,15 @@ struct GeminiTabView: View {
                         GeminiTaskCard(task: t, compact: true)
                             .frame(maxWidth: .infinity)
                             .contentShape(Rectangle())
-                            .onTapGesture { if t.source == .desktop { AppInfo.activate(Const.geminiBundle) } }
+                            .onTapGesture {
+                                if t.source == .desktop {
+                                    if let active = gemini.visibleSessions.first(where: { $0.state != .done }) {
+                                        gemini.focus(active)
+                                    } else {
+                                        AppInfo.activate(Const.geminiBundle)
+                                    }
+                                }
+                            }
                         if !t.steps.isEmpty {
                             ClaudeStepsView(task: t, accent: .gemini).frame(width: 240)
                         } else if gemini.visibleSessions.count > 1 {
@@ -46,7 +54,18 @@ struct GeminiTabView: View {
                 GeminiSessionsPanel().frame(maxHeight: .infinity)
             } else if let t = gemini.current {
                 HStack(alignment: .top, spacing: 14) {
-                    GeminiTaskCard(task: t).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    GeminiTaskCard(task: t)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if t.source == .desktop {
+                                if let active = gemini.visibleSessions.first(where: { $0.state != .done }) {
+                                    gemini.focus(active)
+                                } else {
+                                    AppInfo.activate(Const.geminiBundle)
+                                }
+                            }
+                        }
                     if showDesktop && t.steps.isEmpty {
                         GeminiDesktopSessionsView().frame(width: 270)
                     } else {

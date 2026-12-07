@@ -12,7 +12,8 @@ struct ClaudeTabView: View {
             let showStandalone = ClaudeService.hasStandaloneTask(
                 current: claude.current,
                 codeSessions: sessions.sessions,
-                displayStatus: { sessions.displayStatus($0) }
+                displayStatus: { sessions.displayStatus($0) },
+                desktopSessions: claude.desktopSessions
             )
             if !sessions.sessions.isEmpty {
                 if showStandalone, let t = claude.current {
@@ -20,7 +21,15 @@ struct ClaudeTabView: View {
                         ClaudeTaskCard(task: t, compact: true)
                             .frame(maxWidth: .infinity)
                             .contentShape(Rectangle())
-                            .onTapGesture { if t.source == .desktop { claude.focusChat() } }
+                            .onTapGesture {
+                                if t.source == .desktop {
+                                    if let active = claude.visibleSessions.first(where: { $0.state != .done }) {
+                                        claude.focus(active)
+                                    } else {
+                                        AppInfo.activate(Const.claudeBundle)
+                                    }
+                                }
+                            }
                         if !t.steps.isEmpty {
                             ClaudeStepsView(task: t).frame(width: 240)
                         } else if claude.visibleSessions.count > 1 {
@@ -35,7 +44,15 @@ struct ClaudeTabView: View {
                     ClaudeTaskCard(task: t)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
-                        .onTapGesture { if t.source == .desktop { claude.focusChat() } }
+                        .onTapGesture {
+                            if t.source == .desktop {
+                                if let active = claude.visibleSessions.first(where: { $0.state != .done }) {
+                                    claude.focus(active)
+                                } else {
+                                    AppInfo.activate(Const.claudeBundle)
+                                }
+                            }
+                        }
                     if showDesktop && t.steps.isEmpty {
                         DesktopSessionsView().frame(width: 270)
                     } else {

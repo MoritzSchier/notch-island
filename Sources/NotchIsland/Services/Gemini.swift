@@ -130,6 +130,12 @@ enum GeminiSessionLoader {
                     if pruneStaleFiles { try? fm.removeItem(at: url) }
                     continue
                 }
+                // Ist der ursprüngliche Antigravity-Prozess gestorben (z. B. Neustart/Absturz),
+                // darf eine alte „working“-Session nicht dauerhaft gelb hängen bleiben.
+                if session.status == .working, let pid = session.pid, pid > 0, !pidAlive {
+                    session.status = .ready
+                    session.tool = nil
+                }
                 if (session.status == .ready || session.status == .done),
                    now.timeIntervalSince(session.updatedAt) > antigravityIdleTTL {
                     if pruneStaleFiles { try? fm.removeItem(at: url) }
@@ -291,6 +297,7 @@ final class GeminiService: ObservableObject {
     @Published private(set) var history: [ClaudeTask] = []
     @Published var desktopSessions: [DesktopSession] = []
     var lastAXPrompts: [PermissionScanner.Found] = []
+    var lastButtonLabels: [String] = []
 
     private let queue = DispatchQueue(label: "notch.gemini", qos: .utility)
     private var polling = false
@@ -324,8 +331,50 @@ final class GeminiService: ObservableObject {
 
     var activeSessionCount: Int { desktopSessions.filter { $0.state != .done }.count }
 
-    static let stopWords = ["stop response", "stop generating", "antwort stoppen", "antwort anhalten",
-                            "generierung stoppen", "stoppen", "stopp", "stop"]
+    static let stopWords = ["stop response", "stop generating", "cancel response", "antwort stoppen",
+                            "antwort anhalten", "antwort abbrechen", "generierung stoppen", "generierung anhalten",
+                            "stoppen", "stopp", "stop"]
+
+    static let stopIdentifiers = ["stop_response", "stopresponse", "stop-response", "stop_button",
+                                  "stopbutton", "chat_input_stop", "processing_timeline_stop"]
+
+    /// Bereinigt Titel aus `AXWebArea` / `AXWindow` der Gemini-App (z. B. „Reiseplan - Gemini“ → „Reiseplan“).
+    static func cleanChatTitle(_ raw: String?) -> String? {
+        guard var t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        for suffix in [" - Gemini", " — Gemini", " – Gemini", " | Gemini"] {
+            if t.hasSuffix(suffix) {
+                t = String(t.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        if t.isEmpty || t.caseInsensitiveCompare("Gemini") == .orderedSame { return nil }
+        return t
+    }
+
+    /// Erkennt Stopp-Knöpfe in der nativen macOS Gemini-App anhand von Beschreibung/Titel/Hilfe oder `AXIdentifier`.
+    static func isStopControl(label: String, identifier: String?) -> Bool {
+        let id = (identifier ?? "").lowercased()
+        if !id.isEmpty, stopIdentifiers.contains(where: { id.contains($0) }) { return true }
+        let low = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !low.isEmpty, stopWords.contains(where: { low.contains($0) }) else { return false }
+        let excluded = ["kamera", "camera", "freigabe", "sharing", "aufnahme", "recording",
+                        "live", "mikrofon", "microphone", "diktat", "dictation"]
+        return !excluded.contains(where: { low.contains($0) })
+    }
+
+    /// Erkennt aktive Generierungs-/Streaming-Signale (`AXProgressIndicator`, `AXApplicationStatus`, `AXDocumentArticle`).
+    static func isGeneratingIndicator(role: String?, subrole: String?, description: String?, value: String?) -> Bool {
+        let isCandidate = role == (kAXProgressIndicatorRole as String)
+            || subrole == "AXApplicationStatus"
+            || subrole == "AXDocumentArticle"
+        guard isCandidate else { return false }
+        let combined = [description, value].compactMap { $0 }.joined(separator: " ").lowercased()
+        guard !combined.isEmpty else { return false }
+        let phrases = ["denkt nach", "thinking", "wird generiert", "generating",
+                       "antwortet", "responding", "wird gestreamt", "streaming",
+                       "gemini arbeitet", "gemini is thinking", "gemini is responding"]
+        return phrases.contains(where: { combined.contains($0) })
+    }
 
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.poll() }
@@ -348,7 +397,14 @@ final class GeminiService: ObservableObject {
             let r = self.detectGenerating(pid: pid)
             DispatchQueue.main.async {
                 self.polling = false
-                self.applyDetection(r.generating || !r.permissions.isEmpty, complete: r.complete)
+                let sidebarActive = r.windows.flatMap(\.sidebarChats)
+                let activeTitle: String? = sidebarActive.first(where: { $0.waiting })?.title
+                    ?? sidebarActive.first(where: { $0.generating })?.title
+                    ?? r.windows.first(where: { $0.mainGenerating || $0.waiting })?.title
+                    ?? r.windows.first(where: { $0.generating || $0.waiting })?.title
+                let activeCount = max(sidebarActive.count, r.windows.filter { $0.generating || $0.waiting }.count)
+                self.applyDetection(r.generating || !r.permissions.isEmpty,
+                                    complete: r.complete, visited: r.visited, windowTitle: activeTitle, activeCount: activeCount)
                 self.updateDesktopSessions(r.windows)
                 self.lastAXPrompts = r.permissions
                 ClaudeService.shared.refreshPromptQueue()
@@ -356,26 +412,45 @@ final class GeminiService: ObservableObject {
         }
     }
 
-    private func applyDetection(_ generating: Bool, complete: Bool) {
+    private func applyDetection(_ generating: Bool, complete: Bool, visited: Int, windowTitle: String? = nil, activeCount: Int = 1) {
         if generating {
+            if let m = missingSince {
+                DevBridge.log("Gemini-Stopp/Status wieder da nach \(String(format: "%.1f", Date().timeIntervalSince(m))) s, Antwort läuft weiter")
+            }
             negatives = 0
             missingSince = nil
             incompleteSince = nil
+            let cleanTitle = Self.cleanChatTitle(windowTitle)
+            let multiDetail: String? = activeCount > 1 ? tr("\(activeCount) Chats aktiv") : nil
             if current == nil {
-                current = ClaudeTask(source: .desktop, title: tr("Gemini denkt nach …"), state: .running)
+                DevBridge.log("Gemini-App aktiv erkannt (\(visited) Elemente) · Titel=\(cleanTitle ?? "Gemini")")
+                current = ClaudeTask(source: .desktop, title: cleanTitle ?? tr("Gemini denkt nach …"), detail: multiDetail, state: .running)
+            } else if current?.source == .desktop {
+                if let cleanTitle, current?.title == tr("Gemini denkt nach …") || current?.title != cleanTitle {
+                    current?.title = cleanTitle
+                }
+                if current?.detail != multiDetail { current?.detail = multiDetail }
             }
         } else if current?.source == .desktop {
             guard complete else {
-                if incompleteSince == nil { incompleteSince = Date() }
+                if incompleteSince == nil {
+                    incompleteSince = Date()
+                    DevBridge.log("Gemini-App nicht lesbar (\(visited) Elemente), zählt nicht als fertig")
+                }
                 if Date().timeIntervalSince(incompleteSince ?? Date()) > ClaudeService.unreadableTimeout {
+                    DevBridge.log("Gemini-App seit \(Int(ClaudeService.unreadableTimeout)) s nicht lesbar, Aufgabe still beendet")
                     finish(.done, silent: true)
                 }
                 return
             }
             incompleteSince = nil
             negatives += 1
-            if missingSince == nil { missingSince = Date() }
+            if missingSince == nil {
+                missingSince = Date()
+                DevBridge.log("Gemini-Stopp weg (\(visited) Elemente)")
+            }
             if negatives >= 3, Date().timeIntervalSince(missingSince ?? Date()) >= ClaudeService.doneAfter {
+                DevBridge.log("Gemini fertig nach \(negatives) Scans ohne Stopp-Knopf (\(visited) Elemente)")
                 finish(.done)
             }
         }
@@ -384,8 +459,26 @@ final class GeminiService: ObservableObject {
     private struct Detection {
         var generating = false
         var complete = true
+        var visited = 0
         var permissions: [PermissionScanner.Found] = []
         var windows: [ClaudeService.DesktopWindowState] = []
+    }
+
+    /// Sammelt alle normalen Fenster plus schwebende Quick-Prompt-Panels der Gemini-App (dedupliziert).
+    private static func collectWindows(for app: AXUIElement) -> [AXUIElement]? {
+        let list = AX.attr(app, kAXWindowsAttribute as String) as? [AXUIElement]
+        var extras: [AXUIElement] = []
+        for attr in [kAXFocusedWindowAttribute as String, kAXMainWindowAttribute as String] {
+            if let ref = AX.attr(app, attr), CFGetTypeID(ref) == AXUIElementGetTypeID() {
+                extras.append(ref as! AXUIElement)
+            }
+        }
+        if list == nil && extras.isEmpty { return nil }
+        var merged = list ?? []
+        for w in extras where !merged.contains(where: { CFEqual($0, w) }) {
+            merged.append(w)
+        }
+        return merged
     }
 
     private func detectGenerating(pid: pid_t) -> Detection {
@@ -396,32 +489,85 @@ final class GeminiService: ObservableObject {
         }
         AXUIElementSetMessagingTimeout(app, 0.4)
         var r = Detection()
-        guard let windows = AX.attr(app, kAXWindowsAttribute as String) as? [AXUIElement] else { r.complete = false; return r }
+        guard let windows = Self.collectWindows(for: app) else { r.complete = false; return r }
         var visited = 0
+        var labels: [String] = []
         for win in windows {
-            var stack = [win]
+            var stack: [(el: AXUIElement, inSidebar: Bool)] = [(win, false)]
             var permCandidates: [AXUIElement] = []
-            var winGenerating = false
-            while let el = stack.popLast() {
+            var winMainGenerating = false
+            var winSidebarChats: [ClaudeService.DesktopChatState] = []
+            var webAreaTitle: String?
+            while let item = stack.popLast() {
                 guard visited < ClaudeService.scanLimit else { r.complete = false; break }
                 visited += 1
+                let el = item.el
                 let role = AX.string(el, kAXRoleAttribute as String)
-                if role == (kAXButtonRole as String) {
-                    let short = PermissionScanner.label(of: el)
-                    let label = [AX.string(el, kAXDescriptionAttribute as String),
-                                 AX.string(el, kAXTitleAttribute as String),
-                                 AX.string(el, kAXHelpAttribute as String)]
-                        .compactMap { $0 }.joined(separator: " ").lowercased()
-                    if !winGenerating, !label.isEmpty, Self.stopWords.contains(where: { label.contains($0) }),
-                       !label.contains("kamera"), !label.contains("camera"), !label.contains("freigabe"),
-                       !label.contains("sharing"), !label.contains("aufnahme"), !label.contains("recording"), !label.contains("live") {
-                        winGenerating = true
-                        r.generating = true
+                if role == "AXWebArea" {
+                    if webAreaTitle == nil, let t = Self.cleanChatTitle(AX.string(el, kAXTitleAttribute as String)) {
+                        webAreaTitle = t
                     }
-                    if PermissionScanner.role(for: short) != nil { permCandidates.append(el) }
+                    stack.append(contentsOf: AX.children(el).reversed().map { ($0, item.inSidebar) })
                     continue
                 }
-                stack.append(contentsOf: AX.children(el))
+                var inSidebar = item.inSidebar
+                if role == (kAXGroupRole as String) || role == (kAXProgressIndicatorRole as String) {
+                    let subrole = AX.string(el, kAXSubroleAttribute as String)
+                    if !inSidebar && subrole == "AXLandmarkComplementary" { inSidebar = true }
+                    if !winMainGenerating {
+                        let desc = AX.string(el, kAXDescriptionAttribute as String)
+                        let val = AX.string(el, kAXValueAttribute as String)
+                            ?? (subrole == "AXApplicationStatus"
+                                ? AX.children(el).compactMap { AX.string($0, kAXValueAttribute as String) }.first
+                                : nil)
+                        if Self.isGeneratingIndicator(role: role, subrole: subrole, description: desc, value: val) {
+                            winMainGenerating = true
+                            r.generating = true
+                        }
+                        // SwiftUI-Custom-Controls (AXGroup mit AXIdentifier „stop…“)
+                        if !winMainGenerating, role == (kAXGroupRole as String),
+                           let ident = AX.string(el, kAXIdentifierAttribute as String),
+                           Self.isStopControl(label: "", identifier: ident) {
+                            winMainGenerating = true
+                            r.generating = true
+                        }
+                    }
+                    stack.append(contentsOf: AX.children(el).reversed().map { ($0, inSidebar) })
+                    continue
+                }
+                if role == (kAXButtonRole as String) || role == (kAXCheckBoxRole as String) {
+                    if inSidebar, role == (kAXButtonRole as String) {
+                        if let chat = Self.inspectSidebarChatButton(el) {
+                            if !winSidebarChats.contains(where: { $0.title == chat.title }) {
+                                winSidebarChats.append(chat)
+                            }
+                            if chat.generating || chat.waiting { r.generating = true }
+                        }
+                        continue
+                    }
+                    let short = PermissionScanner.label(of: el)
+                    let ident = AX.string(el, kAXIdentifierAttribute as String)
+                    var parts = [AX.string(el, kAXDescriptionAttribute as String),
+                                 AX.string(el, kAXTitleAttribute as String),
+                                 AX.string(el, kAXHelpAttribute as String)].compactMap { $0 }
+                    // SwiftUI-Buttons legen Text/Label häufig auf ein direktes Kind-Element (AXStaticText / AXImage)
+                    if parts.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                        for child in AX.children(el).prefix(4) {
+                            if let v = AX.string(child, kAXValueAttribute as String), !v.isEmpty { parts.append(v) }
+                            if let d = AX.string(child, kAXDescriptionAttribute as String), !d.isEmpty { parts.append(d) }
+                        }
+                    }
+                    let label = parts.joined(separator: " ")
+                    let logLabel = !short.isEmpty ? short : (ident ?? label)
+                    if !logLabel.isEmpty && labels.count < 300 { labels.append(logLabel) }
+                    if !winMainGenerating, Self.isStopControl(label: label, identifier: ident) {
+                        winMainGenerating = true
+                        r.generating = true
+                    }
+                    if role == (kAXButtonRole as String), PermissionScanner.role(for: short) != nil { permCandidates.append(el) }
+                    continue
+                }
+                stack.append(contentsOf: AX.children(el).reversed().map { ($0, inSidebar) })
             }
             var perms = permCandidates.isEmpty ? [] : PermissionScanner.buildAll(from: permCandidates)
             for i in perms.indices {
@@ -433,38 +579,95 @@ final class GeminiService: ObservableObject {
                 perms[i] = PermissionScanner.Found(prompt: p, elements: perms[i].elements, window: win, bundleID: Const.geminiBundle)
             }
             r.permissions += perms
-            r.windows.append(.init(window: win, title: AX.string(win, kAXTitleAttribute as String) ?? "",
-                                   generating: winGenerating, waiting: !perms.isEmpty))
+            let winTitle = webAreaTitle ?? Self.cleanChatTitle(AX.string(win, kAXTitleAttribute as String)) ?? ""
+            let winGenerating = winMainGenerating || winSidebarChats.contains(where: { $0.generating })
+            let winWaiting = !perms.isEmpty || winSidebarChats.contains(where: { $0.waiting })
+            r.windows.append(.init(window: win, title: winTitle,
+                                   generating: winGenerating, waiting: winWaiting,
+                                   mainGenerating: winMainGenerating, sidebarChats: winSidebarChats))
         }
-        if visited == 0 { r.complete = false }
+        r.visited = visited
+        if !windows.isEmpty && visited == 0 { r.complete = false }
+        DispatchQueue.main.async { self.lastButtonLabels = labels }
         return r
+    }
+
+    private static func inspectSidebarChatButton(_ button: AXUIElement) -> ClaudeService.DesktopChatState? {
+        var foundStatus: ClaudeService.SidebarChatStatus?
+        var foundTitle: String?
+        var stack: [(el: AXUIElement, inStatus: Bool)] = AX.children(button).reversed().map { ($0, false) }
+        var seen = 0
+        while let cur = stack.popLast(), seen < 16 {
+            seen += 1
+            let role = AX.string(cur.el, kAXRoleAttribute as String)
+            let subrole = AX.string(cur.el, kAXSubroleAttribute as String)
+            let isStatus = cur.inStatus || subrole == "AXApplicationStatus" || role == (kAXProgressIndicatorRole as String)
+            if subrole == "AXApplicationStatus" || role == (kAXProgressIndicatorRole as String) {
+                let d = AX.string(cur.el, kAXDescriptionAttribute as String) ?? ""
+                if let st = ClaudeService.sidebarStatus(from: d) { foundStatus = st }
+            }
+            if role == (kAXStaticTextRole as String),
+               let v = AX.string(cur.el, kAXValueAttribute as String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !v.isEmpty {
+                if isStatus {
+                    if foundStatus == nil, let st = ClaudeService.sidebarStatus(from: v) { foundStatus = st }
+                } else if foundTitle == nil {
+                    foundTitle = v
+                }
+            }
+            stack.append(contentsOf: AX.children(cur.el).reversed().map { ($0, isStatus) })
+        }
+        guard let status = foundStatus else { return nil }
+        let title = cleanChatTitle(foundTitle)
+            ?? cleanChatTitle(AX.string(button, kAXTitleAttribute as String))
+            ?? "Gemini"
+        return .init(title: title, generating: status == .running, waiting: status == .waiting, button: button)
     }
 
     private func updateDesktopSessions(_ wins: [ClaudeService.DesktopWindowState]) {
         var seen = Set<String>()
-        for w in wins {
-            let name = (w.title.isEmpty || w.title == "Gemini") ? "Gemini" : w.title
+        func record(name rawName: String, generating: Bool, waiting: Bool, window: AXUIElement, button: AXUIElement?) {
+            let name = (rawName.isEmpty || rawName == "Gemini") ? "Gemini" : rawName
             let id = "gemini-desktop:" + name
             seen.insert(id)
             let existing = desktopSessions.first { $0.id == id }
-            guard w.generating || w.waiting || existing != nil else { continue }
+            guard generating || waiting || existing != nil else { return }
             var s = existing ?? DesktopSession(id: id, name: name, state: .running)
-            let newState: DesktopSession.State = w.waiting ? .waiting : (w.generating ? .running : .done)
+            var newState: DesktopSession.State = waiting ? .waiting : (generating ? .running : .done)
+            if newState == .done && s.state == .running && current?.source == .desktop {
+                newState = .running
+            }
             if s.state == .done && newState != .done { s.startedAt = Date() }
             if newState != s.state || s.window == nil {
                 s.state = newState
                 s.activity = newState == .waiting ? tr("Wartet auf deine Antwort") : (newState == .running ? tr("Schreibt eine Antwort …") : tr("Fertig"))
                 s.updatedAt = Date()
             }
-            s.window = w.window
+            s.window = window
+            if let button { s.chatButton = button }
             if let i = desktopSessions.firstIndex(where: { $0.id == s.id }) {
                 if desktopSessions[i] != s || desktopSessions[i].window == nil { desktopSessions[i] = s }
             } else {
                 desktopSessions.append(s)
             }
         }
+
+        for w in wins {
+            for chat in w.sidebarChats {
+                record(name: chat.title, generating: chat.generating, waiting: chat.waiting, window: w.window, button: chat.button)
+            }
+            let mainTitle = (w.title.isEmpty || w.title == "Gemini") ? "Gemini" : w.title
+            let alreadyInSidebar = w.sidebarChats.contains { $0.title.caseInsensitiveCompare(mainTitle) == .orderedSame }
+            if !alreadyInSidebar && (w.mainGenerating || w.waiting || w.sidebarChats.isEmpty) {
+                let effectiveGenerating = w.sidebarChats.isEmpty ? w.generating : w.mainGenerating
+                record(name: mainTitle, generating: effectiveGenerating, waiting: w.waiting && w.sidebarChats.isEmpty, window: w.window, button: nil)
+            }
+        }
+        let inGrace = current?.source == .desktop
         for i in desktopSessions.indices where !seen.contains(desktopSessions[i].id) && desktopSessions[i].state != .done {
+            if inGrace && desktopSessions[i].state == .running { continue }
             desktopSessions[i].state = .done
+            desktopSessions[i].activity = tr("Fertig")
             desktopSessions[i].updatedAt = Date()
         }
         let now = Date()
@@ -475,6 +678,9 @@ final class GeminiService: ObservableObject {
         if let w = s.window {
             AXUIElementPerformAction(w, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
+        if let btn = s.chatButton {
+            _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
         }
         AppInfo.activate(Const.geminiBundle)
     }
@@ -655,12 +861,13 @@ enum GeminiHookMigration {
             let exe = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/notch-mcp")
             guard FileManager.default.isExecutableFile(atPath: exe.path) else { return }
 
+            let escapedExe = exe.path.replacingOccurrences(of: " ", with: "\\ ")
             if let raw = try? String(contentsOf: GeminiPaths.antigravityHooks, encoding: .utf8),
-               raw.contains("notch-mcp"), !raw.contains("antigravity-question") {
+               raw.contains("notch-mcp"), (!raw.contains("antigravity-question") || !raw.contains(escapedExe)) {
                 _ = GeminiService.connectAntigravity()
             }
             if let raw = try? String(contentsOf: GeminiPaths.geminiCLISettings, encoding: .utf8),
-               raw.contains("notch-mcp"), !raw.contains("gemini-cli-permission") {
+               raw.contains("notch-mcp"), (!raw.contains("gemini-cli-permission") || !raw.contains(escapedExe)) {
                 _ = GeminiService.connectGeminiCLI()
             }
         }

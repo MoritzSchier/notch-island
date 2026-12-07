@@ -657,6 +657,26 @@ if args.contains("--hook"), args.contains("antigravity-question") {
     let cwd = (input["cwd"] as? String)
         ?? ((input["workspacePaths"] as? [String])?.first)
         ?? FileManager.default.currentDirectoryPath
+    let validId = rawId.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
+    let firstQuestion = (mappedQuestions.first?["question"] as? String).flatMap { flattenSingleLine($0, limit: 160) }
+    if validId {
+        let sessionId = "agy-" + rawId
+        let file = geminiSessionsDir().appendingPathComponent(sessionId + ".json")
+        var prev = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        let stamp = isoTimestampNow()
+        prev["sessionId"] = sessionId
+        prev["kind"] = "antigravity"
+        prev["status"] = "blocked"
+        prev["cwd"] = cwd
+        prev["project"] = (cwd as NSString).lastPathComponent.isEmpty ? "Antigravity" : (cwd as NSString).lastPathComponent
+        prev["startedAt"] = prev["startedAt"] as? String ?? stamp
+        prev["updatedAt"] = stamp
+        prev["pid"] = callerProcessPid()
+        if let firstQuestion { prev["message"] = firstQuestion }
+        if let tp = input["transcriptPath"] as? String, !tp.isEmpty { prev["transcriptPath"] = tp }
+        if let lu = (input["lastUserInput"] as? String).flatMap({ flattenSingleLine($0) }) { prev["prompt"] = lu }
+        writeAtomicJSON(prev, to: file)
+    }
     let req: [String: Any] = [
         "provider": "gemini",
         "handbackLabel": "In Antigravity",
@@ -670,6 +690,15 @@ if args.contains("--hook"), args.contains("antigravity-question") {
     else {
         emit(["decision": "allow"])
         exit(0)
+    }
+    if validId {
+        let file = geminiSessionsDir().appendingPathComponent("agy-\(rawId).json")
+        if var prev = (try? Data(contentsOf: file)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
+            prev["status"] = "working"
+            prev.removeValue(forKey: "message")
+            prev["updatedAt"] = isoTimestampNow()
+            writeAtomicJSON(prev, to: file)
+        }
     }
     let lines = mappedQuestions.compactMap { q -> String? in
         guard let text = q["question"] as? String, let ans = answers[text] else { return nil }
@@ -703,8 +732,10 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "an
         return base.isEmpty ? "Antigravity" : base
     }()
     let stamp = isoTimestampNow()
-    var status = prev["status"] as? String ?? "ready"
-    var prompt = prev["prompt"] as? String
+    let prevStatus = prev["status"] as? String ?? "ready"
+    let prevPrompt = prev["prompt"] as? String
+    var status = prevStatus
+    var prompt = prevPrompt
     var tool = prev["tool"] as? String
     var message: String?
 
@@ -717,6 +748,7 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "an
         status = "ready"
         tool = nil
     case "PreInvocation":
+        if prevStatus != "working" || prompt != prevPrompt { tool = nil }
         status = "working"
     case "PostToolUse":
         status = "working"
@@ -725,14 +757,20 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "an
         }
     case "Stop":
         let reason = (input["terminationReason"] as? String ?? "NO_TOOL_CALL").uppercased()
-        tool = nil
+        let fullyIdle = (input["fullyIdle"] as? Bool) ?? true
         if reason == "USER_CANCELED" {
+            tool = nil
             status = "ready"
         } else if ["ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"].contains(reason) {
+            tool = nil
             status = "blocked"
             let errText = (input["error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             message = errText.isEmpty ? reason : String(errText.prefix(200))
+        } else if !fullyIdle {
+            // Hintergrund-Aufgaben/Subagenten laufen noch → weiter als „arbeitet“ anzeigen
+            status = "working"
         } else {
+            tool = nil
             status = "done"
         }
     default:

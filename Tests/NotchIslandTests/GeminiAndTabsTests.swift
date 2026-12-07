@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import ApplicationServices
 @testable import NotchIsland
 
 final class GeminiAndTabsTests: XCTestCase {
@@ -179,10 +180,34 @@ final class GeminiAndTabsTests: XCTestCase {
         XCTAssertEqual(s.status, .blocked)
         XCTAssertEqual(s.message, "Quota exceeded")
 
-        // Stop with NO_TOOL_CALL -> done
+        // PostToolUse sets tool, then a new turn PreInvocation with a new prompt must clear stale tool
+        _ = try runMCP(["--hook", "antigravity", "PostToolUse"], stdin: [
+            "conversationId": "conv-42",
+            "cwd": "/Users/test/notch-island",
+            "toolCall": ["name": "read_file", "args": ["Path": "/Users/test/notch-island/README.md"]],
+        ])
+        XCTAssertEqual(loadSessions().first?.tool, "read_file · README.md")
+
+        _ = try runMCP(["--hook", "antigravity", "PreInvocation"], stdin: [
+            "conversationId": "conv-42",
+            "cwd": "/Users/test/notch-island",
+            "lastUserInput": "Run background check",
+        ])
+        XCTAssertNil(loadSessions().first?.tool, "New turn PreInvocation must clear stale tool from previous turn")
+
+        let bgStopOut = try runMCP(["--hook", "antigravity", "Stop"], stdin: [
+            "conversationId": "conv-42",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": false,
+        ])
+        XCTAssertEqual(bgStopOut["decision"] as? String, "allow")
+        XCTAssertEqual(loadSessions().first?.status, .working, "Stop with fullyIdle=false must keep session working")
+
+        // Stop with NO_TOOL_CALL & fullyIdle=true -> done
         _ = try runMCP(["--hook", "antigravity", "Stop"], stdin: [
             "conversationId": "conv-42",
             "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": true,
         ])
         XCTAssertEqual(loadSessions().first?.status, .done)
     }
@@ -346,5 +371,120 @@ final class GeminiAndTabsTests: XCTestCase {
         XCTAssertEqual(out["decision"] as? String, "deny")
         XCTAssertTrue((out["reason"] as? String ?? "").contains("Ein Fenster"))
         XCTAssertTrue(claude.pendingGeminiSessions.isEmpty)
+    }
+
+    // MARK: - 5. Urgency Priority (Claude vs Gemini) & Gemini Detection Helpers
+
+    func testAIActivityUrgencyPriorityGivesWorkingGeminiPrecedenceOverDoneClaude() {
+        // 1) Claude only has a finished (.done) session while Antigravity is actively working -> Gemini MUST win!
+        let workingGemini = IslandModel.prioritizeAIActivities(
+            claudeStandaloneActive: false,
+            claudeStandaloneWaiting: false,
+            claudeCodeStatus: .done,
+            geminiDesktopActive: false,
+            geminiDesktopWaiting: false,
+            geminiSessionStatus: .working,
+            frontmostBundleID: Const.claudeBundle
+        )
+        XCTAssertEqual(workingGemini, [.geminiSessions, .sessions])
+
+        // 2) Antigravity finished (.done) while Gemini.app is actively running -> `.gemini` MUST win!
+        let workingGeminiApp = IslandModel.prioritizeAIActivities(
+            claudeStandaloneActive: false,
+            claudeStandaloneWaiting: false,
+            claudeCodeStatus: .done,
+            geminiDesktopActive: true,
+            geminiDesktopWaiting: false,
+            geminiSessionStatus: .done,
+            frontmostBundleID: Const.geminiBundle
+        )
+        XCTAssertEqual(workingGeminiApp.first, .gemini)
+
+        // 3) Claude Code finished (.done) while Claude Desktop normal chat is running -> `.claude` MUST win!
+        let workingClaudeChat = IslandModel.prioritizeAIActivities(
+            claudeStandaloneActive: true,
+            claudeStandaloneWaiting: false,
+            claudeCodeStatus: .done,
+            geminiDesktopActive: false,
+            geminiDesktopWaiting: false,
+            geminiSessionStatus: nil,
+            frontmostBundleID: Const.claudeBundle
+        )
+        XCTAssertEqual(workingClaudeChat, [.claude, .sessions])
+
+        // 4) Claude is working while Gemini is blocked (needs user input) -> blocked Gemini MUST win!
+        let blockedGemini = IslandModel.prioritizeAIActivities(
+            claudeStandaloneActive: true,
+            claudeStandaloneWaiting: false,
+            claudeCodeStatus: nil,
+            geminiDesktopActive: false,
+            geminiDesktopWaiting: false,
+            geminiSessionStatus: .blocked,
+            frontmostBundleID: Const.claudeBundle
+        )
+        XCTAssertEqual(blockedGemini, [.geminiSessions, .claude])
+
+        // 5) Both actively working -> frontmost app takes primary slot while the other stays for SecondaryBubble
+        let bothWorkingAgyFront = IslandModel.prioritizeAIActivities(
+            claudeStandaloneActive: true,
+            claudeStandaloneWaiting: false,
+            claudeCodeStatus: nil,
+            geminiDesktopActive: false,
+            geminiDesktopWaiting: false,
+            geminiSessionStatus: .working,
+            frontmostBundleID: Const.antigravityBundle
+        )
+        XCTAssertEqual(bothWorkingAgyFront, [.geminiSessions, .claude])
+
+        let bothWorkingClaudeFront = IslandModel.prioritizeAIActivities(
+            claudeStandaloneActive: true,
+            claudeStandaloneWaiting: false,
+            claudeCodeStatus: nil,
+            geminiDesktopActive: false,
+            geminiDesktopWaiting: false,
+            geminiSessionStatus: .working,
+            frontmostBundleID: Const.claudeBundle
+        )
+        XCTAssertEqual(bothWorkingClaudeFront, [.claude, .geminiSessions])
+    }
+
+    func testGeminiDetectionHelpersAndDeadPidSessionHealing() throws {
+        // 1) Gemini.app title, stop control & generating indicators
+        XCTAssertEqual(GeminiService.cleanChatTitle("Reiseplanung - Gemini"), "Reiseplanung")
+        XCTAssertNil(GeminiService.cleanChatTitle("Gemini"))
+        XCTAssertTrue(GeminiService.isStopControl(label: "Antwort stoppen", identifier: nil))
+        XCTAssertTrue(GeminiService.isStopControl(label: "", identifier: "CHAT_INPUT_STOP_RESPONSE"))
+        XCTAssertFalse(GeminiService.isStopControl(label: "Live stoppen", identifier: nil))
+        XCTAssertFalse(GeminiService.isStopControl(label: "Kamera stoppen", identifier: nil))
+        XCTAssertTrue(GeminiService.isGeneratingIndicator(role: kAXProgressIndicatorRole as String, subrole: nil, description: "Gemini denkt nach", value: nil))
+        XCTAssertFalse(GeminiService.isGeneratingIndicator(role: kAXProgressIndicatorRole as String, subrole: nil, description: "Upload 50 %", value: nil))
+
+        // 2) Dead-PID working Antigravity session heals to .ready instead of staying stuck yellow forever
+        let dir = tempDir.appendingPathComponent("dead-pid-agy")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let now = Date()
+        let stuck = GeminiSession(
+            sessionId: "agy-stale",
+            kind: .antigravity,
+            status: .working,
+            project: "NotchIsland",
+            cwd: "/tmp/ni",
+            tool: "run_command · swift test",
+            pid: 999_999,
+            startedAt: now.addingTimeInterval(-300),
+            updatedAt: now.addingTimeInterval(-60)
+        )
+        try SessionCoding.encoder().encode(stuck).write(to: dir.appendingPathComponent("agy-stale.json"))
+
+        let healed = GeminiSessionLoader.load(
+            directory: dir,
+            now: now,
+            pruneStaleFiles: false,
+            isAlive: { _ in false },
+            antigravityRunning: { true }
+        )
+        let session = try XCTUnwrap(healed.first)
+        XCTAssertEqual(session.status, .ready, "Dead Antigravity process must not leave a session stuck in .working")
+        XCTAssertNil(session.tool)
     }
 }

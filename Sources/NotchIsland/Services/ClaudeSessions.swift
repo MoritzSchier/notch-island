@@ -14,6 +14,8 @@ struct DesktopSession: Identifiable, Equatable {
     var startedAt = Date()
     var updatedAt = Date()
     var window: AXUIElement?
+    /// Optionaler Seitenleisten-Eintrag (springt bei Klick direkt zum laufenden Hintergrund-Chat)
+    var chatButton: AXUIElement? = nil
 
     static func == (a: DesktopSession, b: DesktopSession) -> Bool {
         a.id == b.id && a.state == b.state && a.activity == b.activity && a.name == b.name && a.updatedAt == b.updatedAt
@@ -33,23 +35,32 @@ extension ClaudeService {
 
     // MARK: Claude Desktop (Fenster)
 
+    struct DesktopChatState {
+        let title: String
+        let generating: Bool
+        let waiting: Bool
+        let button: AXUIElement?
+    }
+
     struct DesktopWindowState {
         let window: AXUIElement
         let title: String
         let generating: Bool
         let waiting: Bool
+        var mainGenerating: Bool = false
+        var sidebarChats: [DesktopChatState] = []
     }
 
     func updateDesktopSessions(_ wins: [DesktopWindowState]) {
         var seen = Set<String>()
-        for w in wins {
-            let name = (w.title.isEmpty || w.title == "Claude") ? "Claude" : w.title
+        func record(name rawName: String, generating: Bool, waiting: Bool, window: AXUIElement, button: AXUIElement?) {
+            let name = (rawName.isEmpty || rawName == "Claude") ? "Claude" : rawName
             let id = "desktop:" + name
             seen.insert(id)
             let existing = desktopSessions.first { $0.id == id }
-            guard w.generating || w.waiting || existing != nil else { continue }
+            guard generating || waiting || existing != nil else { return }
             var s = existing ?? DesktopSession(id: id, name: name, state: .running)
-            var newState: DesktopSession.State = w.waiting ? .waiting : (w.generating ? .running : .done)
+            var newState: DesktopSession.State = waiting ? .waiting : (generating ? .running : .done)
             // Kurze Pausen zwischen zwei Werkzeugschritten (5-Sekunden-Schonfrist von `current`) nicht als „fertig“ werten
             if newState == .done && s.state == .running && current?.source == .desktop {
                 newState = .running
@@ -60,12 +71,28 @@ extension ClaudeService {
                 s.activity = newState == .waiting ? tr("Wartet auf deine Antwort") : (newState == .running ? tr("Schreibt eine Antwort …") : tr("Fertig"))
                 s.updatedAt = Date()
             }
-            s.window = w.window
+            s.window = window
+            if let button { s.chatButton = button }
             upsert(s)
         }
-        // Fenster geschlossen → Sitzung als fertig markieren
+
+        for w in wins {
+            for chat in w.sidebarChats {
+                record(name: chat.title, generating: chat.generating, waiting: chat.waiting, window: w.window, button: chat.button)
+            }
+            let mainTitle = (w.title.isEmpty || w.title == "Claude") ? "Claude" : w.title
+            let alreadyInSidebar = w.sidebarChats.contains { $0.title.caseInsensitiveCompare(mainTitle) == .orderedSame }
+            if !alreadyInSidebar && (w.mainGenerating || w.waiting || w.sidebarChats.isEmpty) {
+                let effectiveGenerating = w.sidebarChats.isEmpty ? w.generating : w.mainGenerating
+                record(name: mainTitle, generating: effectiveGenerating, waiting: w.waiting && w.sidebarChats.isEmpty, window: w.window, button: nil)
+            }
+        }
+        // Fenster geschlossen oder Chat nicht mehr in der Seitenleiste aktiv → nach der 5s-Schonfrist als fertig markieren
+        let inGrace = current?.source == .desktop
         for i in desktopSessions.indices where !seen.contains(desktopSessions[i].id) && desktopSessions[i].state != .done {
+            if inGrace && desktopSessions[i].state == .running { continue }
             desktopSessions[i].state = .done
+            desktopSessions[i].activity = tr("Fertig")
             desktopSessions[i].updatedAt = Date()
         }
     }
@@ -81,11 +108,14 @@ extension ClaudeService {
         desktopSessions.removeAll { $0.state == .done && now.timeIntervalSince($0.updatedAt) > 1800 }
     }
 
-    /// Zur Sitzung springen: Claude-Fenster nach vorn holen
+    /// Zur Sitzung springen: Claude-Fenster nach vorn holen und ggf. den laufenden Hintergrund-Chat öffnen
     func focus(_ s: DesktopSession) {
         if let w = s.window {
             AXUIElementPerformAction(w, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
+        if let btn = s.chatButton {
+            _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
         }
         AppInfo.activate(Const.claudeBundle)
     }

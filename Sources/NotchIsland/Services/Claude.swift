@@ -149,9 +149,14 @@ final class ClaudeService: ObservableObject {
             DispatchQueue.main.async {
                 self.polling = false
                 // Eine offene Erlaubnis oder Rückfrage zählt als "wartet" – nicht als fertig
-                let activeTitle = r.windows.first(where: { $0.generating || $0.waiting })?.title
+                let sidebarActive = r.windows.flatMap(\.sidebarChats)
+                let activeTitle: String? = sidebarActive.first(where: { $0.waiting })?.title
+                    ?? sidebarActive.first(where: { $0.generating })?.title
+                    ?? r.windows.first(where: { $0.mainGenerating || $0.waiting })?.title
+                    ?? r.windows.first(where: { $0.generating || $0.waiting })?.title
+                let activeCount = max(sidebarActive.count, r.windows.filter { $0.generating || $0.waiting }.count)
                 self.applyDetection(r.generating || !r.questions.isEmpty || !r.permissions.isEmpty,
-                                    complete: r.complete, visited: r.visited, windowTitle: activeTitle)
+                                    complete: r.complete, visited: r.visited, windowTitle: activeTitle, activeCount: activeCount)
                 self.updateDesktopSessions(r.windows)
                 self.lastAXPrompts = r.permissions + r.questions
                 self.applyPrompts(self.lastAXPrompts)
@@ -172,34 +177,95 @@ final class ClaudeService: ObservableObject {
     static func hasStandaloneTask(
         current: ClaudeTask?,
         codeSessions: [ClaudeSession],
-        displayStatus: (ClaudeSession) -> SessionStatus
+        displayStatus: (ClaudeSession) -> SessionStatus,
+        desktopSessions: [DesktopSession] = []
     ) -> Bool {
         guard let t = current else { return false }
         if t.source != .desktop || !t.steps.isEmpty { return true }
-        let desktopCodeActive = codeSessions.contains { s in
+        let activeDesktopCode = codeSessions.filter { s in
             guard s.entrypoint == "claude-desktop" else { return false }
             let st = displayStatus(s)
             return st == .working || st == .blocked
         }
-        return !desktopCodeActive
+        if activeDesktopCode.isEmpty { return true }
+        // Läuft zusätzlich zu einer aktiven Claude-Code-Session ein normaler Chat (anderer Name), beide anzeigen
+        let codeNames = Set(activeDesktopCode.map { $0.displayName.lowercased() })
+        let runningDesktop = desktopSessions.filter { $0.state != .done }
+        if runningDesktop.contains(where: {
+            let n = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !n.isEmpty && n != "Claude" && !codeNames.contains(n.lowercased())
+        }) {
+            return true
+        }
+        return false
     }
 
-    private func applyDetection(_ generating: Bool, complete: Bool, visited: Int, windowTitle: String? = nil) {
+    enum SidebarChatStatus: Equatable {
+        case running
+        case waiting
+    }
+
+    /// Bereinigt Titel aus `AXWebArea` / `AXWindow` (z. B. „Dynamic Island Mac-App - Claude“ → „Dynamic Island Mac-App“).
+    static func cleanChatTitle(_ raw: String?) -> String? {
+        guard var t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        for suffix in [" - Claude", " — Claude", " – Claude", " | Claude"] {
+            if t.hasSuffix(suffix) {
+                t = String(t.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        if t.isEmpty || t.caseInsensitiveCompare("Claude") == .orderedSame { return nil }
+        return t
+    }
+
+    /// Erkennt Status-Badges in der Claude-Desktop-Seitenleiste (`AXApplicationStatus`, z. B. „Läuft“, „Running“, „Wartet“).
+    /// Ignoriert ausdrücklich Fertig-/Bereit-Markierungen („Fertig“, „Abgeschlossen“, „Bereit zur Überprüfung“ …).
+    static func sidebarStatus(from raw: String) -> SidebarChatStatus? {
+        let low = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !low.isEmpty else { return nil }
+        let doneWords = ["fertig", "abgeschlossen", "bereit", "completed", "done", "ready", "finished", "verbunden", "connected"]
+        if doneWords.contains(where: { low == $0 || low.hasPrefix($0 + " ") }) { return nil }
+        let waitingWords = ["wartet", "waiting", "blockiert", "blocked", "benötigt eingabe", "benötigt aufmerksamkeit",
+                            "needs input", "needs attention", "requires input", "requires approval", "input needed"]
+        if waitingWords.contains(where: { low.contains($0) }) { return .waiting }
+        let runningWords = ["läuft", "running", "working", "generating", "responding", "streaming",
+                            "in progress", "arbeitet", "schreibt", "denkt nach", "thinking"]
+        if runningWords.contains(where: { low == $0 || low.contains($0) }) { return .running }
+        return nil
+    }
+
+    /// Zusätzliche Streaming-Signale im Hauptbereich (greifen auch, wenn ein Einstellungs-Dialog den Stopp-Knopf verdeckt).
+    static func isStreamingIndicator(subrole: String?, description: String?, statusText: String?) -> Bool {
+        if subrole == "AXDocumentArticle", let d = description?.lowercased(),
+           d.contains("wird gestreamt") || d.contains("streaming") {
+            return true
+        }
+        if subrole == "AXApplicationStatus" {
+            let combined = [description, statusText].compactMap { $0 }.joined(separator: " ").lowercased()
+            let phrases = ["claude antwortet", "claude is responding", "claude is thinking",
+                           "claude is generating", "claude is typing"]
+            if phrases.contains(where: { combined.contains($0) }) { return true }
+        }
+        return false
+    }
+
+    private func applyDetection(_ generating: Bool, complete: Bool, visited: Int, windowTitle: String? = nil, activeCount: Int = 1) {
         if generating {
             if let m = missingSince {
-                DevBridge.log("Stopp-Knopf wieder da nach \(String(format: "%.1f", Date().timeIntervalSince(m))) s, Antwort läuft weiter")
+                DevBridge.log("Stopp-Knopf/Status wieder da nach \(String(format: "%.1f", Date().timeIntervalSince(m))) s, Antwort läuft weiter")
             }
             negatives = 0
             missingSince = nil
             incompleteSince = nil
-            let cleanTitle = windowTitle.flatMap { t -> String? in
-                let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
-                return (trimmed.isEmpty || trimmed == "Claude") ? nil : trimmed
-            }
+            let cleanTitle = Self.cleanChatTitle(windowTitle)
+            let multiDetail: String? = activeCount > 1 ? tr("\(activeCount) Chats aktiv") : nil
             if current == nil {
-                current = ClaudeTask(source: .desktop, title: cleanTitle ?? tr("Claude denkt nach …"), state: .running)
-            } else if current?.source == .desktop, let cleanTitle, current?.title == tr("Claude denkt nach …") {
-                current?.title = cleanTitle
+                current = ClaudeTask(source: .desktop, title: cleanTitle ?? tr("Claude denkt nach …"), detail: multiDetail, state: .running)
+            } else if current?.source == .desktop {
+                if let cleanTitle, current?.title == tr("Claude denkt nach …") || current?.title != cleanTitle {
+                    current?.title = cleanTitle
+                }
+                if current?.detail != multiDetail { current?.detail = multiDetail }
             }
         } else if current?.source == .desktop {
             // Unvollständiger Scan (Zeitlimit, sehr langer Chat) beweist nicht, dass der Knopf weg ist
@@ -233,7 +299,8 @@ final class ClaudeService: ObservableObject {
         var windows: [DesktopWindowState] = []
     }
 
-    /// Durchsucht die Fenster der Claude-App: „Stopp“-Knopf (Antwort entsteht), Erlaubnis-Dialoge, Rückfragen.
+    /// Durchsucht die Fenster der Claude-App: „Stopp“-Knopf, laufende Hintergrund-Chats in der Seitenleiste,
+    /// Streaming-Indikatoren im Hauptbereich, Erlaubnis-Dialoge und Rückfragen.
     private func detectGenerating(pid: pid_t) -> Detection {
         let app = AXUIElementCreateApplication(pid)
         if !manualAX.contains(pid) {
@@ -247,50 +314,157 @@ final class ClaudeService: ObservableObject {
         var visited = 0
         var labels: [String] = []
         for win in windows {
-            var stack = [win]
+            // Natürliche DOM-Reihenfolge (children.reversed() auf LIFO-Stack), damit die Seitenleiste immer vor sehr langen Chats gescannt wird
+            var stack: [(el: AXUIElement, inSidebar: Bool)] = [(win, false)]
             var permCandidates: [AXUIElement] = []
             let questionsBefore = r.questions.count
-            var winGenerating = false
-            while let el = stack.popLast() {
+            var winMainGenerating = false
+            var winSidebarChats: [DesktopChatState] = []
+            var webAreaTitle: String?
+            while let item = stack.popLast() {
                 guard visited < Self.scanLimit else { r.complete = false; break }
                 visited += 1
+                let el = item.el
                 let role = AX.string(el, kAXRoleAttribute as String)
-                if role == (kAXGroupRole as String), QuestionScanner.isCard(el) {
-                    if let q = QuestionScanner.parse(el) {
-                        if !r.questions.contains(where: { $0.prompt.key == q.prompt.key }) { r.questions.append(q) }
+                if role == "AXWebArea" {
+                    if webAreaTitle == nil, let t = Self.cleanChatTitle(AX.string(el, kAXTitleAttribute as String)) {
+                        webAreaTitle = t
+                    }
+                    stack.append(contentsOf: AX.children(el).reversed().map { ($0, item.inSidebar) })
+                    continue
+                }
+                var inSidebar = item.inSidebar
+                if role == (kAXGroupRole as String) {
+                    let subrole = AX.string(el, kAXSubroleAttribute as String)
+                    if !inSidebar {
+                        if subrole == "AXLandmarkComplementary" {
+                            inSidebar = true
+                        } else if let dom = AX.attr(el, "AXDOMClassList") as? [String],
+                                  dom.contains(where: { $0.contains("dframe-sidebar") }) {
+                            inSidebar = true
+                        }
+                    }
+                    if !inSidebar {
+                        if QuestionScanner.isCard(el) {
+                            if let q = QuestionScanner.parse(el) {
+                                if !r.questions.contains(where: { $0.prompt.key == q.prompt.key }) { r.questions.append(q) }
+                            }
+                            continue
+                        }
+                        if !winMainGenerating {
+                            let desc = AX.string(el, kAXDescriptionAttribute as String)
+                            let statusText: String? = (subrole == "AXApplicationStatus")
+                                ? AX.children(el).compactMap { AX.string($0, kAXValueAttribute as String) }.first
+                                : nil
+                            if Self.isStreamingIndicator(subrole: subrole, description: desc, statusText: statusText) {
+                                winMainGenerating = true
+                                r.generating = true
+                            }
+                        }
+                    }
+                    stack.append(contentsOf: AX.children(el).reversed().map { ($0, inSidebar) })
+                    continue
+                }
+                // Chats in der Seitenleiste sind Links („<Titel> Läuft“), Projekte/Bereiche Buttons
+                if inSidebar && role == "AXLink" {
+                    if let chat = Self.inspectSidebarChatButton(el) {
+                        if !winSidebarChats.contains(where: { $0.title == chat.title }) { winSidebarChats.append(chat) }
+                        if chat.generating || chat.waiting { r.generating = true }
                     }
                     continue
                 }
                 if role == (kAXButtonRole as String) {
+                    if inSidebar {
+                        if let chat = Self.inspectSidebarChatButton(el) {
+                            if !winSidebarChats.contains(where: { $0.title == chat.title }) {
+                                winSidebarChats.append(chat)
+                            }
+                            if chat.generating || chat.waiting { r.generating = true }
+                        }
+                        continue
+                    }
                     let short = PermissionScanner.label(of: el)
                     let label = [AX.string(el, kAXDescriptionAttribute as String),
                                  AX.string(el, kAXTitleAttribute as String),
                                  AX.string(el, kAXHelpAttribute as String)]
                         .compactMap { $0 }.joined(separator: " ").lowercased()
                     if !short.isEmpty && labels.count < 300 { labels.append(short) }
-                    if !winGenerating, !label.isEmpty, Self.stopWords.contains(where: { label.contains($0) }),
+                    if !winMainGenerating, !label.isEmpty, Self.stopWords.contains(where: { label.contains($0) }),
                        !label.contains("aufnahme"), !label.contains("recording"), !label.contains("diktat") {
-                        winGenerating = true
+                        winMainGenerating = true
                         r.generating = true
                     }
                     if PermissionScanner.role(for: short) != nil { permCandidates.append(el) }
                     continue
                 }
-                stack.append(contentsOf: AX.children(el))
+                stack.append(contentsOf: AX.children(el).reversed().map { ($0, inSidebar) })
             }
             var perms = permCandidates.isEmpty ? [] : PermissionScanner.buildAll(from: permCandidates)
             for i in perms.indices { perms[i].window = win }
             for i in r.questions.indices where r.questions[i].window == nil { r.questions[i].window = win }
             r.permissions += perms
-            r.windows.append(DesktopWindowState(window: win, title: AX.string(win, kAXTitleAttribute as String) ?? "",
+            let winTitle = webAreaTitle ?? Self.cleanChatTitle(AX.string(win, kAXTitleAttribute as String)) ?? ""
+            let winGenerating = winMainGenerating || winSidebarChats.contains(where: { $0.generating })
+            let winWaiting = !perms.isEmpty || r.questions.count > questionsBefore || winSidebarChats.contains(where: { $0.waiting })
+            r.windows.append(DesktopWindowState(window: win, title: winTitle,
                                                 generating: winGenerating,
-                                                waiting: !perms.isEmpty || r.questions.count > questionsBefore))
+                                                waiting: winWaiting,
+                                                mainGenerating: winMainGenerating,
+                                                sidebarChats: winSidebarChats))
         }
         r.visited = visited
-        // Kein Fenster lesbar: Die Claude-App liefert zwischen Arbeitsschritten manchmal eine leere Liste
-        if visited == 0 { r.complete = false }
+        // Kein Element lesbar trotz offener Fenster: Die Claude-App liefert zwischen Arbeitsschritten manchmal eine leere Liste
+        if !windows.isEmpty && visited == 0 { r.complete = false }
         DispatchQueue.main.async { self.lastButtonLabels = labels }
         return r
+    }
+
+    /// Prüft einen Chat-Eintrag in der Claude-Seitenleiste (`AXButton`), ob er ein `AXApplicationStatus`-Kind
+    /// („Läuft“, „Running“, „Wartet“ …) trägt – funktioniert auch, wenn im Hauptbereich ein anderer Chat geöffnet ist.
+    private static func inspectSidebarChatButton(_ button: AXUIElement) -> DesktopChatState? {
+        var foundStatus: SidebarChatStatus?
+        var foundTitle: String?
+        var stack: [(el: AXUIElement, inStatus: Bool)] = AX.children(button).reversed().map { ($0, false) }
+        var seen = 0
+        while let cur = stack.popLast(), seen < 16 {
+            seen += 1
+            let role = AX.string(cur.el, kAXRoleAttribute as String)
+            let subrole = AX.string(cur.el, kAXSubroleAttribute as String)
+            let isStatus = cur.inStatus || subrole == "AXApplicationStatus"
+            if subrole == "AXApplicationStatus" {
+                let d = AX.string(cur.el, kAXDescriptionAttribute as String) ?? ""
+                if let st = sidebarStatus(from: d) { foundStatus = st }
+            }
+            if role == (kAXStaticTextRole as String),
+               let v = AX.string(cur.el, kAXValueAttribute as String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !v.isEmpty {
+                if isStatus {
+                    if foundStatus == nil, let st = sidebarStatus(from: v) { foundStatus = st }
+                } else if foundTitle == nil {
+                    foundTitle = v
+                }
+            }
+            stack.append(contentsOf: AX.children(cur.el).reversed().map { ($0, isStatus) })
+        }
+        // Fallback über den Button-Titel (z. B. „Dynamic Island Mac-App Läuft“)
+        if foundStatus == nil, let rawTitle = AX.string(button, kAXTitleAttribute as String) {
+            let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            for (suffix, st) in [(" Läuft", SidebarChatStatus.running), (" Running", .running),
+                                 (" Wartet", .waiting), (" Waiting", .waiting)] {
+                if trimmed.hasSuffix(suffix) {
+                    foundStatus = st
+                    if foundTitle == nil {
+                        foundTitle = String(trimmed.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    break
+                }
+            }
+        }
+        guard let status = foundStatus else { return nil }
+        let title = cleanChatTitle(foundTitle)
+            ?? cleanChatTitle(AX.string(button, kAXTitleAttribute as String))
+            ?? "Claude"
+        return DesktopChatState(title: title, generating: status == .running, waiting: status == .waiting, button: button)
     }
 
     /// Fenster & App der zuletzt gezeigten Anfrage (für „Zum Chat“ und den Mausklick-Ersatz)
