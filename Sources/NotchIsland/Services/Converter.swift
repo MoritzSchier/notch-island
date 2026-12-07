@@ -504,27 +504,6 @@ enum Converter {
         return FileManager.default.fileExists(atPath: u.path)
     }
 
-    /// Office-Apps sind „sandboxed“: In ihren eigenen Container dürfen sie immer schreiben – so erscheint
-    /// kein „Dateizugriff erteilen“-Dialog. Danach wird die Datei an ihr Ziel verschoben.
-    static func officeTemp(_ appID: String, ext: String) -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Containers/\(appID)/Data/tmp/NotchIsland-\(UUID().uuidString.prefix(8)).\(ext)")
-    }
-
-    static func moveFromOffice(_ tmp: URL, to out: URL, appName: String) throws {
-        guard waitForFile(tmp) else { throw ConvertError(message: "\(appName) hat keine Datei gespeichert") }
-        Thread.sleep(forTimeInterval: 0.5)
-        let fm = FileManager.default
-        do {
-            try fm.copyItem(at: tmp, to: out)
-        } catch {
-            DevBridge.log("copyItem aus Container fehlgeschlagen: \(error.localizedDescription) – versuche Daten zu lesen")
-            let data = try Data(contentsOf: tmp)
-            try data.write(to: out)
-        }
-        try? fm.removeItem(at: tmp)
-    }
-
     /// Office ist „sandboxed“ und fragt pro Ordner einmal nach Schreibzugriff.
     static func officeHint(_ app: String) {
         let key = "officeHint-" + app
@@ -536,7 +515,6 @@ enum Converter {
 
     static func word(open u: URL, save out: URL, format: String) throws {
         officeHint(tr("Word"))
-        let tmp = out
         let src = """
         with timeout of 300 seconds
             tell application id "\(wordID)"
@@ -547,19 +525,18 @@ enum Converter {
                 open (POSIX file "\(esc(u.path))")
                 delay 1
                 set d to active document
-                save as d file name \(hfs(tmp)) file format \(format)
+                save as d file name \(hfs(out)) file format \(format)
                 close d saving no
             end tell
         end timeout
         """
         try runScript(src)
-        guard waitForFile(tmp) else { throw ConvertError(message: tr("Word hat keine Datei gespeichert")) }
+        guard waitForFile(out) else { throw ConvertError(message: tr("Word hat keine Datei gespeichert")) }
         copyDates(from: u, to: out)
     }
 
     static func powerpoint(open u: URL, out: URL) throws {
         officeHint("PowerPoint")
-        let tmp = out
         let src = """
         with timeout of 300 seconds
             tell application id "\(pptID)"
@@ -567,13 +544,13 @@ enum Converter {
                 open (POSIX file "\(esc(u.path))")
                 delay 1
                 set p to active presentation
-                save p in \(hfs(tmp)) as save as PDF
+                save p in \(hfs(out)) as save as PDF
                 close p saving no
             end tell
         end timeout
         """
         try runScript(src)
-        guard waitForFile(tmp) else { throw ConvertError(message: tr("PowerPoint hat keine Datei gespeichert")) }
+        guard waitForFile(out) else { throw ConvertError(message: tr("PowerPoint hat keine Datei gespeichert")) }
         copyDates(from: u, to: out)
     }
 
@@ -607,7 +584,7 @@ enum Converter {
     /// Text/RTF/HTML/DOCX ohne Office als PDF setzen (A4).
     static func printToPDF(_ u: URL, out: URL) throws {
         var result: Error?
-        DispatchQueue.main.sync {
+        let work = {
             do {
                 let attr = try NSAttributedString(url: u, options: [:], documentAttributes: nil)
                 let info = NSPrintInfo()
@@ -627,6 +604,8 @@ enum Converter {
                 if !op.run() { result = ConvertError(message: tr("PDF konnte nicht erstellt werden")) }
             } catch { result = error }
         }
+        // AppKit-Druck muss auf dem Hauptthread laufen; vom Hauptthread aus direkt (sonst Deadlock mit main.sync)
+        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
         if let result { throw result }
         copyDates(from: u, to: out)
     }

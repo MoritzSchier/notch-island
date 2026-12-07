@@ -243,41 +243,47 @@ extension ClaudeService {
         retried = false
         permission = nil
         DevBridge.log("Antwort: \(option.label)")
-        var ok: Bool
-        let hadElement = option.id < permissionElements.count
-        if hadElement {
+        let isQuestion = p.kind == .question
+        let demo = permissionIsDemo
+        if option.id >= 0, option.id < permissionElements.count {
             let el = permissionElements[option.id]
-            ok = AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
-            if !ok {
-                // AXPress abgelehnt → gleich echter Mausklick
+            if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                notifySent(option, isQuestion: isQuestion)
+            } else {
+                // AXPress abgelehnt → echter Mausklick; Bestätigung erst, wenn er wirklich ausgeführt wurde
                 retried = true
-                AXClicker.click(el, window: attentionWindow)
-                ok = true
+                AXClicker.click(el, window: attentionWindow) { [weak self] clicked in
+                    if clicked { self?.notifySent(option, isQuestion: isQuestion) } else { self?.notDelivered(option) }
+                }
             }
-        } else {
-            ok = false
+        } else if !demo {
+            notDelivered(option)
         }
         permissionElements = []
         haptic()
-        if ok && p.kind == .question {
+        permissionIsDemo = false
+        IslandModel.shared.setNeedsRecompute()
+    }
+
+    private func notifySent(_ option: PermissionPrompt.Option, isQuestion: Bool) {
+        if isQuestion {
             // Nächste Frage wird gleich automatisch erkannt – nur kurze Bestätigung
-            if option.role != .deny {
-                IslandModel.shared.show(Toast(symbol: "checkmark.bubble.fill", tint: .green, title: option.label,
-                                              subtitle: "an Claude gesendet", trailing: .check, duration: 1.4))
-            }
-        } else if ok {
+            guard option.role != .deny else { return }
+            IslandModel.shared.show(Toast(symbol: "checkmark.bubble.fill", tint: .green, title: option.label,
+                                          subtitle: tr("an Claude gesendet"), trailing: .check, duration: 1.4))
+        } else {
             IslandModel.shared.show(Toast(
                 symbol: option.role == .deny ? "hand.raised.slash.fill" : "checkmark.shield.fill",
                 tint: option.role == .deny ? .red : .green,
-                title: option.label, subtitle: "an Claude gesendet", trailing: option.role == .deny ? .none : .check, duration: 1.8))
-        } else if option.id >= 0 && !hadElement && !permissionIsDemo {
-            // Nur wenn die Antwort nicht ankam: Hinweis mit Sprung zum richtigen Chat
-            focusChat()
-            IslandModel.shared.show(Toast(symbol: "exclamationmark.triangle.fill", tint: .orange,
-                                          title: tr("„\(option.label)“ hat nicht geklappt – bitte im Chat bestätigen"), duration: 3))
+                title: option.label, subtitle: tr("an Claude gesendet"), trailing: option.role == .deny ? .none : .check, duration: 1.8))
         }
-        permissionIsDemo = false
-        IslandModel.shared.setNeedsRecompute()
+    }
+
+    /// Antwort kam nicht an → Hinweis mit Sprung zum richtigen Chat
+    private func notDelivered(_ option: PermissionPrompt.Option) {
+        focusChat()
+        IslandModel.shared.show(Toast(symbol: "exclamationmark.triangle.fill", tint: .orange,
+                                      title: tr("„\(option.label)“ hat nicht geklappt – bitte im Chat bestätigen"), duration: 3))
     }
 
     func openClaudeForPermission() {
@@ -616,17 +622,24 @@ enum AXClicker {
         return CGRect(origin: p, size: s)
     }
 
-    static func click(_ el: AXUIElement, window: AXUIElement?) {
-        guard AXIsProcessTrusted() else { return }
+    /// `completion(true)`, wenn geklickt wurde; `false`, wenn der Knopf keine Position hat (dann passiert gar nichts:
+    /// kein Fensterwechsel, kein Mauszeiger-Sprung).
+    static func click(_ el: AXUIElement, window: AXUIElement?, completion: ((Bool) -> Void)? = nil) {
+        guard AXIsProcessTrusted() else { completion?(false); return }
         let previous = NSWorkspace.shared.frontmostApplication
         _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+        guard frame(of: el) != nil else {
+            DevBridge.log("Mausklick: Knopf hat keine Position")
+            completion?(false)
+            return
+        }
         if let window {
             AXUIElementPerformAction(window, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         }
         NSRunningApplication.runningApplications(withBundleIdentifier: Const.claudeBundle).first?.activate()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard let r = frame(of: el) else { DevBridge.log("Mausklick: Knopf hat keine Position"); return }
+            guard let r = frame(of: el) else { DevBridge.log("Mausklick: Knopf hat keine Position"); completion?(false); return }
             let pt = CGPoint(x: r.midX, y: r.midY)
             let oldPos = CGEvent(source: nil)?.location
             let src = CGEventSource(stateID: .hidSystemState)
@@ -638,6 +651,7 @@ enum AXClicker {
             }
             DevBridge.log("Mausklick auf \(Int(pt.x)),\(Int(pt.y))")
             if let oldPos { CGWarpMouseCursorPosition(oldPos); CGAssociateMouseAndMouseCursorPosition(1) }
+            completion?(true)
             // Vorherige App wieder nach vorn (außer es war Claude selbst oder die Insel)
             if let previous, previous.bundleIdentifier != Const.claudeBundle,
                previous.processIdentifier != ProcessInfo.processInfo.processIdentifier {

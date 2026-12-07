@@ -189,6 +189,7 @@ extension Loc {
         "Im Chat antworten": "Answer in the chat",
         "Zum Chat": "Go to chat",
         "Fehler": "Error",
+        "an Claude gesendet": "sent to Claude",
         "Termine & Vorlesungen": "Events & lectures",
         "Termine": "Events",
         "Kalender-Zugriff fehlt": "No calendar access",

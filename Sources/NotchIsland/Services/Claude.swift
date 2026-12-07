@@ -201,18 +201,8 @@ final class ClaudeService: ObservableObject {
         var visited = 0
         var permissions: [PermissionScanner.Found] = []
         var questions: [PermissionScanner.Found] = []
-        /// Claude wartet auf etwas, das sich nicht auslesen ließ → Fenster, in dem es passiert
-        var attentionWindow: AXUIElement?
-        var attentionText: String?
         var windows: [DesktopWindowState] = []
     }
-
-    /// Nur eindeutige Formulierungen – Claudes Statuszeile zeigt sonst auch Gedanken wie
-    /// „Comparing … permissions“, die nichts mit dir zu tun haben.
-    static let attentionWords = ["stellt eine frage", "stellt dir eine frage", "benötigt deine eingabe", "braucht deine eingabe",
-                                 "wartet auf deine", "braucht deine erlaubnis", "benötigt deine erlaubnis", "benötigt deine zustimmung",
-                                 "asks a question", "asking you a question", "needs your input", "waiting for your",
-                                 "needs your permission", "needs your approval", "awaiting your"]
 
     /// Durchsucht die Fenster der Claude-App: „Stopp“-Knopf (Antwort entsteht), Erlaubnis-Dialoge, Rückfragen.
     private func detectGenerating(pid: pid_t) -> Detection {
@@ -230,8 +220,6 @@ final class ClaudeService: ObservableObject {
         for win in windows {
             var stack = [win]
             var permCandidates: [AXUIElement] = []
-            var cardFailed = false
-            var statusHint: String?
             let questionsBefore = r.questions.count
             var winGenerating = false
             while let el = stack.popLast() {
@@ -241,8 +229,6 @@ final class ClaudeService: ObservableObject {
                 if role == (kAXGroupRole as String), QuestionScanner.isCard(el) {
                     if let q = QuestionScanner.parse(el) {
                         if !r.questions.contains(where: { $0.prompt.key == q.prompt.key }) { r.questions.append(q) }
-                    } else {
-                        cardFailed = true
                     }
                     continue
                 }
@@ -261,15 +247,6 @@ final class ClaudeService: ObservableObject {
                     if PermissionScanner.role(for: short) != nil { permCandidates.append(el) }
                     continue
                 }
-                // Statuszeilen wie „Stellt eine Frage“ / „Wartet auf Erlaubnis“
-                if statusHint == nil, AX.string(el, kAXSubroleAttribute as String) == "AXApplicationStatus" {
-                    for c in AX.children(el) {
-                        if let v = AX.string(c, kAXValueAttribute as String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           Self.attentionWords.contains(where: { v.lowercased().contains($0) }) {
-                            statusHint = v
-                        }
-                    }
-                }
                 stack.append(contentsOf: AX.children(el))
             }
             var perms = permCandidates.isEmpty ? [] : PermissionScanner.buildAll(from: permCandidates)
@@ -279,12 +256,6 @@ final class ClaudeService: ObservableObject {
             r.windows.append(DesktopWindowState(window: win, title: AX.string(win, kAXTitleAttribute as String) ?? "",
                                                 generating: winGenerating,
                                                 waiting: !perms.isEmpty || r.questions.count > questionsBefore))
-            let unreadable = cardFailed || (!permCandidates.isEmpty && perms.isEmpty)
-            let questionsHere = !r.questions.isEmpty
-            if r.attentionWindow == nil, unreadable || (statusHint != nil && perms.isEmpty && !questionsHere && !r.generating) {
-                r.attentionWindow = win
-                r.attentionText = statusHint ?? tr("Claude wartet auf eine Antwort von dir")
-            }
         }
         r.visited = visited
         // Kein Fenster lesbar: Die Claude-App liefert zwischen Arbeitsschritten manchmal eine leere Liste
@@ -293,47 +264,8 @@ final class ClaudeService: ObservableObject {
         return r
     }
 
-    // MARK: Aufmerksamkeit (Anfrage nicht auslesbar)
-
-    private var attentionShownAt = Date.distantPast
-    private var attentionKey = ""
+    /// Fenster der zuletzt gezeigten Anfrage (für „Zum Chat“ und den Mausklick-Ersatz)
     var attentionWindow: AXUIElement?
-
-    /// Kann die genaue Anfrage nicht gelesen werden, zeigt die Insel zumindest:
-    /// „Claude benötigt deine Aufmerksamkeit“ – mit Knopf, der direkt zum richtigen Chat-Fenster springt.
-    private var attentionSince: Date?
-
-    func applyAttention(window: AXUIElement?, text: String?) {
-        guard let window, permission == nil else {
-            if window == nil { attentionKey = ""; attentionSince = nil }
-            return
-        }
-        // Erst melden, wenn der Zustand ein paar Sekunden anhält (kurz nach einer Antwort steht der Status noch kurz da)
-        if attentionSince == nil { attentionSince = Date() }
-        // Nicht doppelt: Wurde gerade eine Anfrage gezeigt oder beantwortet, ist der Hinweis überflüssig
-        guard Date().timeIntervalSince(attentionSince ?? Date()) >= 3,
-              Date().timeIntervalSince(answeredAt) > 20,
-              Date().timeIntervalSince(lastPromptAt) > 15 else { return }
-        attentionWindow = window
-        let title = AX.string(window, kAXTitleAttribute as String) ?? ""
-        let key = title + "|" + (text ?? "")
-        // pro Anfrage nur einmal melden (erneut nach 2 Minuten, falls noch offen)
-        guard key != attentionKey else { return }   // pro Anfrage nur einmal
-        attentionKey = key
-        attentionShownAt = Date()
-        showAttention(subtitle: text, chat: title)
-    }
-
-    func showAttention(subtitle: String?, chat: String?) {
-        DevBridge.log("Aufmerksamkeit: \(subtitle ?? "") · \(chat ?? "")")
-        NSSound(named: "Funk")?.play()
-        let sub = [subtitle, (chat?.isEmpty == false && chat != "Claude") ? tr("Chat: \(chat!)") : nil].compactMap { $0 }.joined(separator: " · ")
-        IslandModel.shared.show(Toast(
-            symbol: "hand.raised.fill", tint: .claude, title: tr("Claude benötigt deine Aufmerksamkeit"),
-            subtitle: sub.isEmpty ? tr("Im Chat antworten") : sub,
-            buttons: [ToastButton(title: tr("Zum Chat"), tint: .claude) { [weak self] in self?.focusChat() }],
-            duration: 12, onTap: { [weak self] in self?.focusChat() }))
-    }
 
     /// Holt genau das Claude-Fenster nach vorn, in dem die Anfrage steht.
     func focusChat() {
@@ -342,21 +274,6 @@ final class ClaudeService: ObservableObject {
             AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
         }
         AppInfo.activate(Const.claudeBundle)
-    }
-
-    /// Mitteilungen der Claude-App selbst (aus der Mitteilungsliste)
-    func claudeNotification(title: String, text: String) {
-        let t = (title + " " + text).lowercased()
-        // Hinweis „Claude benötigt deine Aufmerksamkeit“ ist abgeschaltet – Mitteilungen der Claude-App werden ignoriert
-        return
-        guard Self.attentionWords.contains(where: { t.contains($0) }) else { return }
-        // Kurz warten: meist erkennt die Insel die Anfrage selbst (dann mit Knöpfen) – nur wenn nicht, Hinweis zeigen
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.permission == nil,
-                  Date().timeIntervalSince(self.lastPromptAt) > 30,
-                  Date().timeIntervalSince(self.answeredAt) > 30 else { return }
-            self.showAttention(subtitle: text.isEmpty ? title : text, chat: title)
-        }
     }
 
     func finish(_ state: ClaudeTask.State, silent: Bool = false, title: String? = nil) {

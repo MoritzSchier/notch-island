@@ -204,6 +204,12 @@ final class ClaudeUsage: NSObject, ObservableObject, WKNavigationDelegate {
     // MARK: Anmelden
 
     func showLogin() {
+        // Schon offen → nur nach vorn holen (sonst zweites Fenster mit demselben WebView)
+        if let w = loginWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            w.makeKeyAndOrderFront(nil)
+            return
+        }
         startWeb()
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 720),
                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -226,6 +232,7 @@ final class ClaudeUsage: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     @objc private func loginClosed(_ n: Notification) {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: n.object)
         loginWindow = nil
         hostWindow.contentView = webView
         pageReady = false

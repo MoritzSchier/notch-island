@@ -72,11 +72,8 @@ final class NotificationBannerMonitor {
         if let id = bundleID {
             recentApps[id] = now
             Opt.noteSeenApp(id)
-            // Claude meldet sich selbst über die Insel – eigene Mitteilungen nur, wenn Claude Aufmerksamkeit braucht
-            if id.lowercased() == Const.claudeBundle.lowercased() {
-                ClaudeService.shared.claudeNotification(title: rawTitle, text: text)
-                return
-            }
+            // Claude meldet sich selbst über die Insel (fertig, Erlaubnisse, Rückfragen) – eigene Mitteilungen nicht doppelt zeigen
+            if id.lowercased() == Const.claudeBundle.lowercased() { return }
             if !Opt.notificationsAllowed(id) { return }
         }
         let name = appName ?? bundleID.map { AppInfo.name($0) } ?? tr("Mitteilung")
