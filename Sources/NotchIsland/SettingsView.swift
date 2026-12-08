@@ -28,6 +28,8 @@ struct SettingsView: View {
     @AppStorage(Prefs.geminiPrimary) private var geminiPrimary = "auto"
     @AppStorage(Prefs.showReminders) private var showReminders = true
     @AppStorage(Prefs.calendarSource) private var calendarSource = "calendar"
+    @AppStorage(Prefs.showPomodoro) private var showPomodoro = true
+    @AppStorage(Opt.geminiUsage) private var geminiUsage = true
     @AppStorage(Prefs.showBanners) private var showBanners = true
     @AppStorage(Prefs.screenMode) private var screenMode = "mouse"
     @AppStorage(Prefs.simulateNotch) private var simulateNotch = false
@@ -175,6 +177,7 @@ struct SettingsView: View {
                         Text(tr("Apple Kalender & Erinnerungen")).tag("calendar")
                         Text(tr("Semester-Planer")).tag("semesterplaner")
                     }
+                    Toggle(tr("Semester-Planer: Pomodoro-Fokus-Timer in der Notch"), isOn: $showPomodoro)
                     Text(tr("Der Semester-Planer ist installiert. Wählst du ihn, zeigt „Als Nächstes“ seine Vorlesungen, Prüfungen, Termine und Fristen – keine Kalender-Freigabe nötig."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -229,6 +232,7 @@ struct SettingsView: View {
                 Picker(tr("Gemini als Haupt-Tab"), selection: $geminiPrimary) {
                     ForEach(ClaudePrimaryMode.allCases) { m in Text(m.title).tag(m.rawValue) }
                 }
+                Toggle(tr("Nutzungslimits anzeigen (5 Std & Woche)"), isOn: $geminiUsage)
                 Text(tr("Zeigt Antigravity, Gemini CLI und die Gemini-App gemeinsam im Gemini-Tab – mit Ampel pro Session, Freigaben und Multiple-Choice-Rückfragen direkt in der Notch."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(tr("Mit Antigravity verbinden (Hooks, Freigaben, Rückfragen & MCP)")) {

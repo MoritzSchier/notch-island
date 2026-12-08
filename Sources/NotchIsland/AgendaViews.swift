@@ -6,10 +6,34 @@ import AppKit
 struct AgendaTabView: View {
     @ObservedObject var cal = CalendarService.shared
     @ObservedObject var reminders = RemindersService.shared
+    @ObservedObject var model = IslandModel.shared
+    @AppStorage(Opt.agendaPomodoroBar) private var showPomodoroBar = true
+    @State private var showFullPomodoro = false
 
     private var planner: Bool { cal.source == .semesterplaner }
+    private var showEmbeddedPomodoro: Bool { planner && showPomodoroBar && !model.isVisible(.pomodoro) }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showEmbeddedPomodoro && showFullPomodoro {
+                PomodoroTabView(onBackToAgenda: {
+                    withAnimation(.easeInOut(duration: 0.16)) { showFullPomodoro = false }
+                })
+            } else {
+                if showEmbeddedPomodoro {
+                    AgendaPomodoroStrip {
+                        withAnimation(.easeInOut(duration: 0.16)) { showFullPomodoro = true }
+                    }
+                }
+                agendaColumns
+            }
+        }
+        .onChange(of: model.isExpanded) { _, expanded in
+            if !expanded { showFullPomodoro = false }
+        }
+    }
+
+    private var agendaColumns: some View {
         HStack(alignment: .top, spacing: 10) {
             Card(padding: 9) {
                 VStack(alignment: .leading, spacing: 6) {

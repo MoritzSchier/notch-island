@@ -16,6 +16,7 @@ struct ExpandedView: View {
                     case .home: HomeView().transition(.opacity)
                     case .shelf: ShelfView().transition(.opacity)
                     case .timer: TimerTabView().transition(.opacity)
+                    case .pomodoro: PomodoroTabView().transition(.opacity)
                     case .claude: ClaudeTabView().transition(.opacity)
                     case .gemini: GeminiTabView().transition(.opacity)
                     case .web: WebTabView().transition(.opacity)
@@ -45,6 +46,7 @@ struct HeaderBar: View {
     @ObservedObject var gemini = GeminiService.shared
     @ObservedObject var geminiSessions = GeminiSessionStore.shared
     @ObservedObject var shelf = ShelfStore.shared
+    @ObservedObject var sp = SemesterPlanerPomodoro.shared
 
     var body: some View {
         GeometryReader { geo in
@@ -124,6 +126,12 @@ struct HeaderBar: View {
             if geminiSessions.sessions.contains(where: { geminiSessions.displayStatus($0) == .done }) { return SessionStatus.done.color }
             return nil
         case .timer: return TimerService.shared.hasActive ? .orange : nil
+        case .pomodoro: return sp.active?.accentColor(at: Date())
+        case .agenda:
+            if CalendarService.shared.source == .semesterplaner, !model.isVisible(.pomodoro), let active = sp.active {
+                return active.accentColor(at: Date())
+            }
+            return nil
         case .shelf: return shelf.items.isEmpty ? nil : .blue
         default: return nil
         }

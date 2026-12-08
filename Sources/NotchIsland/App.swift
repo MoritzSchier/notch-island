@@ -66,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AudioDevices.shared.start()
             DragGuard.shared.start()
             ClaudeUsage.shared.start()
+            GeminiUsage.shared.start()
+            SemesterPlanerPomodoro.shared.start()
             RemindersService.shared.start()
             Updater.shared.start()
             HookChannel.cleanup()

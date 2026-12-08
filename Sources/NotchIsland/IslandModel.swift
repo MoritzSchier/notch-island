@@ -4,21 +4,26 @@ import Combine
 // MARK: - Datentypen
 
 enum ActivityKind: String, Equatable, CaseIterable {
-    case permission, ringing, call, timer, claude, sessions, gemini, geminiSessions, media, meeting, download, camera, mic
+    case permission, ringing, call, timer, pomodoro, claude, sessions, gemini, geminiSessions, media, meeting, download, camera, mic
 
     var tab: IslandTab {
         switch self {
         case .timer: return .timer
+        case .pomodoro: return Self.pomodoroTab(standaloneVisible: IslandModel.shared.isVisible(.pomodoro))
         case .claude, .permission, .sessions: return .claude
         case .gemini, .geminiSessions: return .gemini
         case .camera, .mic: return .widgets
         default: return .home
         }
     }
+
+    static func pomodoroTab(standaloneVisible: Bool) -> IslandTab {
+        standaloneVisible ? .pomodoro : .agenda
+    }
 }
 
 enum IslandTab: String, CaseIterable, Identifiable {
-    case home, agenda, shelf, mirror, timer, claude, gemini, web, colors, audio, widgets
+    case home, agenda, shelf, mirror, timer, pomodoro, claude, gemini, web, colors, audio, widgets
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -26,6 +31,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .agenda: return CalendarService.shared.source == .semesterplaner ? "graduationcap.fill" : "calendar"
         case .shelf: return "tray.full.fill"
         case .timer: return "timer"
+        case .pomodoro: return "hourglass"
         case .claude: return "sparkle"
         case .gemini: return "sparkles"
         case .web: return "globe"
@@ -41,6 +47,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .agenda: return CalendarService.shared.source == .semesterplaner ? tr("Semester-Planer") : tr("Kalender")
         case .shelf: return tr("Ablage")
         case .timer: return tr("Timer")
+        case .pomodoro: return tr("Fokus")
         case .claude: return tr("Claude")
         case .gemini: return tr("Gemini")
         case .web: return tr("Websites")
@@ -171,6 +178,8 @@ final class IslandModel: ObservableObject {
         for t in IslandTab.allCases where !merged.contains(t) {
             if t == .gemini, let ci = merged.firstIndex(of: .claude) {
                 merged.insert(.gemini, at: ci + 1)
+            } else if t == .pomodoro, let ai = merged.firstIndex(of: .agenda) {
+                merged.insert(.pomodoro, at: ai + 1)
             } else {
                 merged.append(t)
             }
@@ -203,6 +212,12 @@ final class IslandModel: ObservableObject {
                 d.set(set.map(\.rawValue), forKey: "hiddenTabs")
             }
         }
+        // Fokus-Tab ist optional: Standard ist die schlanke Fokus-Leiste direkt im Semester-Planer-Tab.
+        if !d.bool(forKey: "pomodoroTabDefaulted") {
+            d.set(true, forKey: "pomodoroTabDefaulted")
+            set.insert(.pomodoro)
+            d.set(set.map(\.rawValue), forKey: "hiddenTabs")
+        }
         return set
     }() {
         didSet {
@@ -211,7 +226,10 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    func isVisible(_ t: IslandTab) -> Bool { t == .home || !hiddenTabs.contains(t) }
+    func isVisible(_ t: IslandTab) -> Bool {
+        if t == .pomodoro && !SemesterPlaner.isInstalled { return false }
+        return t == .home || !hiddenTabs.contains(t)
+    }
     func isRightTab(_ t: IslandTab) -> Bool { rightTabs.contains(t) }
 
     func setVisible(_ t: IslandTab, _ on: Bool) {
@@ -308,6 +326,7 @@ final class IslandModel: ObservableObject {
         switch k {
         case .media: return 42
         case .timer: return 64
+        case .pomodoro: return 72
         case .claude, .gemini: return 58
         case .sessions: return max(34, CGFloat(min(SessionStore.shared.sessions.count, SessionDots.maxDots)) * 11 + 14)
         case .geminiSessions: return max(34, CGFloat(min(GeminiSessionStore.shared.sessions.count, GeminiSessionDots.maxDots)) * 11 + 14)
@@ -365,6 +384,7 @@ final class IslandModel: ObservableObject {
         case .home: base = CGSize(width: n.width + 530, height: n.height + 104)
         case .shelf: base = CGSize(width: big, height: 196)
         case .timer: base = CGSize(width: big, height: 210)
+        case .pomodoro: base = CGSize(width: big, height: 210)
         case .claude:
             let strip: CGFloat = Opt.on(Opt.claudeUsage) ? 0 : 48
             let count = SessionStore.shared.sessions.count
@@ -383,21 +403,26 @@ final class IslandModel: ObservableObject {
                 base = ClaudeService.shared.current != nil ? CGSize(width: max(700, n.width + 480), height: 318 - strip) : CGSize(width: big, height: 282 - strip)
             }
         case .gemini:
+            let usageH: CGFloat = Opt.on(Opt.geminiUsage) ? GeminiUsage.shared.stripHeight + 8 : 0
             let count = GeminiSessionStore.shared.sessions.count
             if count > 0 {
                 let hasTask = GeminiService.shared.current != nil
                 let extra: CGFloat = hasTask ? 118 : 0
-                let h = n.height + 10 + GeminiSessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8
-                base = CGSize(width: max(700, n.width + 480), height: min(h, 376))
+                let h = n.height + 10 + GeminiSessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8 + usageH
+                base = CGSize(width: max(700, n.width + 480), height: min(h, 430))
             } else {
-                base = GeminiService.shared.current != nil ? CGSize(width: max(700, n.width + 480), height: 270) : CGSize(width: big, height: 234)
+                base = GeminiService.shared.current != nil
+                    ? CGSize(width: max(700, n.width + 480), height: 270 + usageH)
+                    : CGSize(width: max(700, n.width + 480), height: 234 + usageH)
             }
         case .web: base = CGSize(width: big, height: WebFavorites.shared.rows > 1 ? 206 : 150)
         case .colors: base = CGSize(width: max(680, n.width + 460), height: 214)
         case .audio: base = CGSize(width: big, height: 206)
         case .mirror: base = CGSize(width: big, height: 236)
         case .widgets: base = CGSize(width: max(680, n.width + 460), height: 210)
-        case .agenda: base = CGSize(width: max(680, n.width + 460), height: 236)
+        case .agenda:
+            let pomoH: CGFloat = (CalendarService.shared.source == .semesterplaner && Opt.on(Opt.agendaPomodoroBar) && !isVisible(.pomodoro)) ? 44 : 0
+            base = CGSize(width: max(680, n.width + 460), height: 236 + pomoH)
         }
         // Genug Breite für alle links bzw. rechts neben die Notch gezogenen Tabs
         let rightControls: CGFloat = (BatteryMonitor.shared.hasBattery ? 56 : 0) + 26 + 26 + 18
@@ -455,6 +480,8 @@ final class IslandModel: ObservableObject {
             SessionStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             GeminiService.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             GeminiSessionStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            GeminiUsage.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            SemesterPlanerPomodoro.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             CalendarService.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             DownloadMonitor.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             WebFavorites.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
@@ -589,6 +616,7 @@ final class IslandModel: ObservableObject {
         a.append(contentsOf: aiActivities)
 
         if TimerService.shared.hasActive { a.append(.timer) }
+        if Prefs.on(Prefs.showPomodoro), SemesterPlanerPomodoro.shared.isActive { a.append(.pomodoro) }
         if ClaudeService.shared.current != nil && !a.contains(.claude) { a.append(.claude) }
         if GeminiService.shared.current != nil && !a.contains(.gemini) { a.append(.gemini) }
         if Prefs.on(Prefs.showMedia), MediaController.shared.now?.isPlaying == true { a.append(.media) }
@@ -718,6 +746,8 @@ final class IslandModel: ObservableObject {
             t = (ClaudeService.shared.primaryMode != .off || abs(dx) > notchHalf) ? .claude : nil
         } else if k == .geminiSessions || k == .gemini {
             t = (GeminiService.shared.primaryMode != .off || abs(dx) > notchHalf) ? .gemini : nil
+        } else if k == .pomodoro {
+            t = k.tab
         } else if k == .media {
             t = abs(dx) > notchHalf ? .home : nil           // Cover links, Equalizer rechts
         } else {
@@ -845,7 +875,9 @@ final class IslandModel: ObservableObject {
         if case .compact(let k) = presentation {
             if (k == .claude || k == .sessions), claudeEligible { return .claude }
             if (k == .gemini || k == .geminiSessions), geminiEligible { return .gemini }
+            if k == .pomodoro { return k.tab }
         }
+        if activities.first == .pomodoro { return ActivityKind.pomodoro.tab }
         if let t = lastTab { return (t == .claude || t == .gemini) ? .home : t }
         if let t = IslandTab(rawValue: UserDefaults.standard.string(forKey: Prefs.defaultTab) ?? "auto"),
            t != .claude && t != .gemini { return t }

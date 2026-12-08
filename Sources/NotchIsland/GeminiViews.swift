@@ -24,6 +24,7 @@ struct GeminiSessionDots: View {
 struct GeminiTabView: View {
     @ObservedObject var gemini = GeminiService.shared
     @ObservedObject var sessions = GeminiSessionStore.shared
+    @AppStorage(Opt.geminiUsage) private var showUsage = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -84,6 +85,7 @@ struct GeminiTabView: View {
                 }
                 .frame(maxHeight: .infinity)
             }
+            if showUsage { GeminiUsageStrip() }
             GeminiFooter()
         }
     }
