@@ -210,11 +210,8 @@ final class GeminiUsage: ObservableObject {
         if lower.contains("not logged in") || lower.contains("unauthenticated") || lower.contains("unauthorized") || lower.contains("sign in") || lower.contains("login") {
             return .loggedOut
         }
-        // Fallback für ältere CLI-Builds
-        let legacy = runCLI(executablePath: executablePath, arguments: ["-p", "/usage", "--output-format", "json"])
-        if let out = parse(data: legacy.stdout), !out.isEmpty {
-            return .success(out)
-        }
+        // Kein Fallback über `agy -p /usage`: das würde alle 3 Minuten eine echte (Headless-)Agent-Sitzung starten,
+        // die Hooks auslösen und als Phantom-Sitzung in der Notch auftauchen kann.
         if primary.timedOut {
             return .error(tr("Zeitüberschreitung"))
         }
