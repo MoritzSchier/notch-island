@@ -46,6 +46,8 @@ enum Prefs {
     static let simulateNotch = "simulateNotch"
     /// Quelle für „Als Nächstes“: "calendar" (Apple Kalender, Standard) oder "semesterplaner" (falls installiert)
     static let calendarSource = "calendarSource"
+    /// Laufenden Pomodoro-Timer aus dem Semester-Planer in der Notch zeigen
+    static let showPomodoro = "showPomodoro"
 
     static func registerDefaults() {
         Opt.register()
@@ -56,6 +58,7 @@ enum Prefs {
             showDownloads: true, showBadges: true, clipboardHistory: true, downloadsToShelf: false, showPrivacy: true,
             defaultTab: "auto", claudePrimary: "auto", geminiPrimary: "auto",
             showReminders: true, showBanners: true, screenMode: "mouse", simulateNotch: false, calendarSource: "calendar",
+            showPomodoro: true,
         ])
     }
 

@@ -14,7 +14,10 @@ enum Opt {
     // Claude & Gemini
     static let claudeUsage = "opt.claude.usage"
     static let claudeSound = "opt.claude.sound"
+    static let geminiUsage = "opt.gemini.usage"
     static let geminiSound = "opt.gemini.sound"
+    // Semester-Planer / Fokus
+    static let agendaPomodoroBar = "opt.agenda.pomodoroBar"
     // Farben
     static let colorHex = "opt.colors.hex"
     static let colorRGB = "opt.colors.rgb"
@@ -42,7 +45,8 @@ enum Opt {
         UserDefaults.standard.register(defaults: [
             homeMedia: true, homeVolume: true, homeUpNext: true,
             timerSound: "Glass", timerAlarmSeconds: 25.0, timerPresets: "1,3,5,10,15,25,45,60",
-            claudeUsage: true, claudeSound: true, geminiSound: true,
+            claudeUsage: true, claudeSound: true, geminiUsage: true, geminiSound: true,
+            agendaPomodoroBar: true,
             colorHex: true, colorRGB: true, colorBin: true, colorHSL: true, colorSwiftUI: true,
             sysBattery: true, sysBluetooth: true, sysSliders: true,
             shelfMax: 60,
@@ -145,7 +149,7 @@ struct TabOrderList: View {
 
     var body: some View {
         List {
-            ForEach(model.orderedTabsAll) { t in
+            ForEach(model.orderedTabsAll.filter { $0 != .pomodoro || SemesterPlaner.isInstalled }) { t in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).help("Ziehen zum Sortieren")
@@ -204,7 +208,10 @@ struct TabOptionsView: View {
     @AppStorage(Opt.timerPresets) private var presets = "1,3,5,10,15,25,45,60"
     @AppStorage(Opt.claudeUsage) private var claudeUsage = true
     @AppStorage(Opt.claudeSound) private var claudeSound = true
+    @AppStorage(Opt.geminiUsage) private var geminiUsage = true
     @AppStorage(Opt.geminiSound) private var geminiSound = true
+    @AppStorage(Opt.agendaPomodoroBar) private var agendaPomodoroBar = true
+    @AppStorage(Prefs.showPomodoro) private var showPomodoro = true
     @AppStorage(Prefs.claudePrimary) private var claudePrimary = "auto"
     @AppStorage(Prefs.geminiPrimary) private var geminiPrimary = "auto"
     @AppStorage(Prefs.calendarSource) private var calendarSource = "calendar"
@@ -274,8 +281,13 @@ struct TabOptionsView: View {
             Picker(tr("Gemini als Haupt-Tab"), selection: $geminiPrimary) {
                 ForEach(ClaudePrimaryMode.allCases) { m in Text(m.title).tag(m.rawValue) }
             }
+            Toggle(tr("Nutzungslimits anzeigen (5 Std & Woche)"), isOn: $geminiUsage)
             Toggle(tr("Ton, wenn Gemini fertig ist"), isOn: $geminiSound)
             Text(tr("Bündelt Antigravity, Gemini CLI und die Gemini-App gemeinsam in einer Übersicht."))
+                .font(.caption).foregroundStyle(.secondary)
+        case .pomodoro:
+            Toggle(tr("Laufenden Fokus-Timer in der Notch zeigen"), isOn: $showPomodoro)
+            Text(tr("Synchronisiert sich live mit dem Pomodoro-Timer im Semester-Planer. Wenn du diesen Tab ausblendest, bleibt eine kompakte Fokus-Leiste direkt im Semester-Planer-Tab."))
                 .font(.caption).foregroundStyle(.secondary)
         case .colors:
             Toggle("HEX", isOn: $cHex)
@@ -300,6 +312,8 @@ struct TabOptionsView: View {
                     Text(tr("Apple Kalender & Erinnerungen")).tag("calendar")
                     Text(tr("Semester-Planer")).tag("semesterplaner")
                 }
+                Toggle(tr("Fokus-Leiste im Semester-Planer-Tab zeigen"), isOn: $agendaPomodoroBar)
+                Toggle(tr("Laufenden Fokus-Timer in der Notch zeigen"), isOn: $showPomodoro)
             }
             Text(tr("Die nächsten 7 Tage auf einen Blick – links die Termine, rechts fällige Erinnerungen bzw. Fristen."))
                 .font(.caption).foregroundStyle(.secondary)

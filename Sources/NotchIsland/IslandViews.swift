@@ -105,6 +105,7 @@ struct CompactLeading: View {
     @ObservedObject var calls = CallMonitor.shared
     @ObservedObject var sessionStore = SessionStore.shared
     @ObservedObject var geminiStore = GeminiSessionStore.shared
+    @ObservedObject var sp = SemesterPlanerPomodoro.shared
 
     private var isWorking: Bool {
         if claude.current?.state == .running { return true }
@@ -128,6 +129,21 @@ struct CompactLeading: View {
                 }
             case .timer:
                 Image(systemName: "timer").foregroundStyle(.orange)
+            case .pomodoro:
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    let active = sp.active
+                    let accent = active?.accentColor(at: ctx.date) ?? Color(hex: "#D9583B")
+                    let progress = active?.progress(at: ctx.date) ?? 0
+                    let paused = active?.isPaused ?? false
+                    let isBreak = active?.mode == .pause
+                    ZStack {
+                        ProgressRing(progress: progress, color: accent, lineWidth: small ? 2.0 : 2.3)
+                        Image(systemName: paused ? "pause.fill" : (isBreak ? "cup.and.saucer.fill" : "hourglass"))
+                            .font(.system(size: small ? 7.5 : 8.5, weight: .bold))
+                            .foregroundStyle(accent)
+                    }
+                    .frame(width: small ? 16 : 19, height: small ? 16 : 19)
+                }
             case .claude, .sessions:
                 HStack(spacing: 2) {
                     // Dreht sich nur, solange wirklich gearbeitet wird – fertige Sitzungen zeigen den Stern ruhig
@@ -179,6 +195,7 @@ struct CompactTrailing: View {
     @ObservedObject var gemini = GeminiService.shared
     @ObservedObject var cal = CalendarService.shared
     @ObservedObject var downloads = DownloadMonitor.shared
+    @ObservedObject var sp = SemesterPlanerPomodoro.shared
 
     var body: some View {
         Group {
@@ -200,6 +217,14 @@ struct CompactTrailing: View {
                             .foregroundStyle(t.isPaused ? Color.orange.opacity(0.6) : .orange)
                     } else {
                         Text(formatDuration(timers.swElapsed(at: ctx.date))).foregroundStyle(.orange)
+                    }
+                }
+            case .pomodoro:
+                TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
+                    if let active = sp.active {
+                        let accent = active.accentColor(at: ctx.date)
+                        Text(active.formattedRemaining(at: ctx.date))
+                            .foregroundStyle(active.isPaused ? accent.opacity(0.65) : accent)
                     }
                 }
             case .claude:
