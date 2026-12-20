@@ -117,7 +117,17 @@ final class NotchWindowController: NSObject {
         let s = model.outerSize(p)
         var rect = NSRect(x: f.midX - s.width / 2, y: f.maxY - s.height, width: s.width, height: s.height)
         // Blase rechts neben der Insel (Musik ist ein doppelt so breites Oval)
-        if let sec = model.secondary { rect.size.width += model.notchSize.height * (sec == .media ? 2 : 1) + 10 }
+        if let sec = model.secondary {
+            let extra = model.notchSize.height * (sec == .media ? 2 : 1) + 10
+            rect.size.width += extra
+            if model.bubbleOnLeft { rect.origin.x -= extra }
+        }
+        // Während Notch Island Menüleisten-Symbole verschiebt: Insel durchlässig lassen
+        if MenuBarManager.shared.busy {
+            if !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+            model.setHover(false)
+            return
+        }
         let hot: NSRect
         switch p {
         case .idle: hot = rect.insetBy(dx: -12, dy: -6)

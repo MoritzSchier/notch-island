@@ -76,9 +76,10 @@ struct SettingsView: View {
                     case 1: page1
                     case 2: page6
                     case 3: page2
-                    case 4: page3
-                    case 5: page4
-                    case 6: page5
+                    case 4: MenuBarOptionsView()
+                    case 5: page3
+                    case 6: page4
+                    case 7: page5
                     default: page0
                     }
                 }
@@ -96,6 +97,7 @@ struct SettingsView: View {
         (tr("Tabs"), "square.grid.2x2"),
         (tr("Mitteilungen"), "message.badge"),
         (tr("Aktivitäten"), "bell.badge"),
+        (tr("Menüleiste"), "menubar.rectangle"),
         (tr("Claude & Gemini"), "sparkles"),
         (tr("Berechtigungen"), "lock.shield"),
         (tr("Update"), "arrow.down.circle")

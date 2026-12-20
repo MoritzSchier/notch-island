@@ -14,7 +14,7 @@ enum NotchIslandMain {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var controllers: [NotchWindowController] = []
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
@@ -156,20 +156,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupStatusItem() {
-        if let old = statusItem { NSStatusBar.system.removeStatusItem(old) }
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: tr("Notch Island"))
-        item.button?.image?.isTemplate = true
+        if statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.autosaveName = "NotchIslandMain"
+            item.button?.image = NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: MenuBarManager.mainLabel)
+            item.button?.image?.isTemplate = true
+            statusItem = item
+            MenuBarManager.shared.start(mainItem: item)
+            MenuBarManager.shared.startLimits()
+        }
         let menu = NSMenu()
+        menu.delegate = self
+        statusItem?.menu = menu
+        rebuildMenu(menu)
+    }
+
+    /// Menü bei jedem Öffnen neu aufbauen: oben die ausgeblendeten Menüleisten-Apps, darunter Notch Island.
+    private func rebuildMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let mb = MenuBarManager.shared
+        if mb.enabled {
+            let hidden = mb.snapshot().entries.filter(\.hidden)
+            if !hidden.isEmpty {
+                let head = NSMenuItem(title: tr("Ausgeblendete Menüleisten-Apps"), action: nil, keyEquivalent: "")
+                head.isEnabled = false
+                menu.addItem(head)
+                for e in hidden {
+                    let it = NSMenuItem(title: e.name, action: #selector(openBarApp(_:)), keyEquivalent: "")
+                    it.target = self
+                    it.representedObject = e.bundleID
+                    it.image = MenuBarManager.icon(for: e)
+                    menu.addItem(it)
+                }
+                menu.addItem(.separator())
+            }
+        }
         menu.addItem(withTitle: tr("Insel öffnen"), action: #selector(openIsland), keyEquivalent: "").target = self
         menu.addItem(withTitle: tr("Einstellungen …"), action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: tr("Einrichtung …"), action: #selector(openSetup), keyEquivalent: "").target = self
         menu.addItem(withTitle: tr("Nach Updates suchen"), action: #selector(checkUpdates), keyEquivalent: "").target = self
+        if mb.available {
+            menu.addItem(withTitle: tr("Menüleiste aufräumen"), action: #selector(arrangeMenuBar), keyEquivalent: "").target = self
+        }
         menu.addItem(.separator())
         menu.addItem(withTitle: tr("Notch Island beenden"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.menu = menu
-        statusItem = item
     }
+
+    @objc private func openBarApp(_ sender: NSMenuItem) {
+        guard let b = sender.representedObject as? String else { return }
+        // Erst nach dem Schließen dieses Menüs, sonst schließt macOS das neue gleich wieder
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MenuBarManager.shared.open(b) }
+    }
+
+    @objc func arrangeMenuBar() {
+        UserDefaults.standard.set(true, forKey: MenuBarManager.enabledKey)
+        IslandModel.shared.show(Toast(symbol: "menubar.rectangle", tint: .white, title: tr("Menüleiste wird aufgeräumt"),
+                                      subtitle: tr("Maus kurz nicht bewegen"), duration: 2.5))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            MenuBarManager.shared.arrange { msg in
+                IslandModel.shared.show(Toast(symbol: "checkmark.circle.fill", tint: .green, title: tr("Menüleiste aufgeräumt"), subtitle: msg, duration: 3.5))
+            }
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { rebuildMenu(menu) }
 
     @objc private func openIsland() {
         IslandModel.shared.expand()

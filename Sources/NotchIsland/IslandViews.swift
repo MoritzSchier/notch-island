@@ -24,9 +24,9 @@ struct IslandRootView: View {
                     .clipShape(NotchShape(topRadius: r.top, bottomRadius: r.bottom))
             }
             .frame(width: w, height: s.height)
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: model.bubbleOnLeft ? .topLeading : .topTrailing) {
                 SecondaryBubble()
-                    .offset(x: model.notchSize.height * (model.secondary == .media ? 2 : 1) + 8)
+                    .offset(x: (model.bubbleOnLeft ? -1 : 1) * (model.notchSize.height * (model.secondary == .media ? 2 : 1) + 8))
             }
             .shadow(color: .black.opacity(shadowOpacity(p)), radius: p == .expanded ? 24 : 10, y: p == .expanded ? 10 : 4)
             // Ohne echte Notch: im Ruhezustand unsichtbar – außer „Notch simulieren“ ist an

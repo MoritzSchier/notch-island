@@ -15,6 +15,7 @@ The app is available in English and German.
 - **Gemini & Antigravity** – unified Gemini tab that combines Google Antigravity, Gemini CLI and the macOS Gemini app in one view, with live traffic lights per session, tool progress, elevated command approvals and multiple-choice questions right in the notch
 - **Shelf** – drag files onto the notch to keep them, share them, zip them, convert them (PDF, DOCX, JPEG, PNG, MP4, MP3 …) or make them smaller
 - **Timers and stopwatch**, your **next event** with a join button, and due **reminders**. If you have the Semester-Planer app installed, you can pick it as the source instead – lectures, exams and deadlines come straight from there (optional, the calendar stays the default)
+- **Tidy menu bar (macOS 27)** – rarely used menu bar icons (background helpers, things you never click) move into the macOS overflow, important ones stay at the top right next to the Notch Island icon, which lists the hidden ones. Priorities are learned from how often you click each icon and can be overridden in Settings › Menu Bar. Nothing sits right next to the notch under the island anymore
 - **Color picker**, **audio device switching**, **battery details**, a camera **mirror**, **clipboard history** and a quick note
 
 There's also a calendar tab with the next 7 days (or your Semester-Planer, if you picked it). You can reorder and hide tabs, drag tabs onto either side of the notch (left or right), switch between them by swiping left or right with two fingers on the trackpad, change what each tab shows, and turn on a permanent black notch for screens that don't have one.
@@ -46,7 +47,7 @@ Or just double-click `Install.command`. The app ends up in `~/Applications`. To 
 
 The setup assistant asks for these one at a time. Only Accessibility is really needed; everything else is optional.
 
-- **Accessibility** – Claude detection and answers, notification banners, media keys
+- **Accessibility** – Claude detection and answers, notification banners, media keys, tidying the menu bar
 - **Full Disk Access** (optional) – lets notifications come through even in Focus / Do Not Disturb. Only the notification list is read
 - **Automation** – for Spotify, Music and Chrome, asked once per app
 - **Calendar and Reminders** – for "up next"

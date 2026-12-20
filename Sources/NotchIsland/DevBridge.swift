@@ -286,6 +286,14 @@ enum DevBridge {
                 log("nctree.txt geschrieben (\(txt.count) Zeichen)")
             }
         case "question": ClaudeService.shared.demoQuestion()
+        case "mb": log("Menüleiste:\n" + MenuBarManager.shared.describe())
+        case "mbexpand": MenuBarManager.shared.setExpanded(parts.count < 2 || parts[1] != "0")
+        case "mbarrange": MenuBarManager.shared.arrange { log("angeordnet: \($0)\n" + MenuBarManager.shared.describe()) }
+        case "mbfit": MenuBarManager.shared.fit()
+        case "mbopen": if parts.count > 1 { MenuBarManager.shared.open(parts[1]) }
+        case "mbmenus": log("Menüfenster:\n" + MenuBarManager.shared.menuWindowsDebug())
+        case "mbon": UserDefaults.standard.set(parts.count < 2 || parts[1] != "0", forKey: MenuBarManager.enabledKey)
+        case "mblimits": let m = IslandModel.shared; log("Grenzen: rechts \(String(describing: m.menuBarRightLimit)) links \(String(describing: m.menuBarLeftLimit)) blaseLinks=\(m.bubbleOnLeft) secondary=\(String(describing: m.secondary))")
         case "quit": NSApp.terminate(nil)
         default: break
         }

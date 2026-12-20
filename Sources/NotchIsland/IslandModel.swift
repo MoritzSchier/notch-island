@@ -460,6 +460,22 @@ final class IslandModel: ObservableObject {
         return CGSize(width: s.width + 2 * r.top, height: s.height)
     }
 
+    /// Erstes sichtbares Menüleisten-Element rechts der Notch bzw. Ende der App-Menüs links (globale x, nur Hauptbildschirm).
+    @Published var menuBarRightLimit: CGFloat?
+    @Published var menuBarLeftLimit: CGFloat?
+
+    /// Die Blase neben der Insel wandert nach links, wenn sie rechts Menüleisten-Symbole verdecken würde und links Platz ist.
+    var bubbleOnLeft: Bool {
+        guard secondary != nil, let primary = NSScreen.screens.first, abs(primary.frame.width - screenWidth) < 1 else { return false }
+        let d = notchSize.height
+        let bubble = d * (secondary == .media ? 2 : 1) + 8
+        let half = outerSize(presentation).width / 2
+        let mid = primary.frame.midX
+        guard let r = menuBarRightLimit, r < mid + half + bubble + 4 else { return false }
+        let l = menuBarLeftLimit ?? 0
+        return l < mid - half - bubble - 4
+    }
+
     var secondary: ActivityKind? {
         guard case .compact(let k) = presentation, k != .ringing, k != .permission else { return nil }
         return activities.first {

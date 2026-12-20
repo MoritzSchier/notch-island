@@ -58,7 +58,7 @@ enum Prefs {
             showDownloads: true, showBadges: true, clipboardHistory: true, downloadsToShelf: false, showPrivacy: true,
             defaultTab: "auto", claudePrimary: "auto", geminiPrimary: "auto",
             showReminders: true, showBanners: true, screenMode: "mouse", simulateNotch: false, calendarSource: "calendar",
-            showPomodoro: true,
+            showPomodoro: true, MenuBarManager.enabledKey: false,
         ])
     }
 
