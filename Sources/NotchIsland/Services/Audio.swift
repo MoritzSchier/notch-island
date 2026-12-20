@@ -108,11 +108,20 @@ final class AudioProcessMonitor: ObservableObject {
             guard let bid = CA.string(obj, CA.addr(kAudioProcessPropertyBundleID)), !bid.isEmpty else { continue }
             let owner = Self.owner(of: bid, running: running)
             if owner == Const.bundleID || owner.hasPrefix("com.apple.audio") || owner == "com.apple.coreaudiod" { continue }
-            if inp { ins.insert(owner) }
+            if inp && !Self.isBackgroundListener(owner) { ins.insert(owner) }
             if out { outs.insert(owner) }
         }
         if ins != inputApps { inputApps = ins }
         if outs != outputApps { outputApps = outs }
+    }
+
+    /// System-Dienste, die das Mikrofon dauerhaft im Hintergrund offen halten (z. B. „Hey Siri“, Geräuscherkennung).
+    /// Das ist keine echte Aufnahme durch eine App – dafür kein Mikrofon-Symbol in der Notch.
+    static func isBackgroundListener(_ b: String) -> Bool {
+        let l = b.lowercased()
+        let exact: Set<String> = ["com.apple.corespeech", "com.apple.corespeechd", "com.apple.assistantd",
+                                  "com.apple.accessibility.heard", "com.apple.voicebankingd"]
+        return exact.contains(l) || l.hasPrefix("com.apple.siri") || l.hasPrefix("com.apple.corespeech")
     }
 
     /// Hilfsprozesse (z. B. "com.google.Chrome.helper") der eigentlichen App zuordnen.
