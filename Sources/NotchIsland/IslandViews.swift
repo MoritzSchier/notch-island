@@ -26,8 +26,11 @@ struct IslandRootView: View {
             .frame(width: w, height: s.height)
             .overlay(alignment: model.bubbleOnLeft ? .topLeading : .topTrailing) {
                 SecondaryBubble()
+                    .opacity(model.compactLayout.hideBubble ? 0 : 1)
+                    .allowsHitTesting(!model.compactLayout.hideBubble)
                     .offset(x: (model.bubbleOnLeft ? -1 : 1) * (model.notchSize.height * (model.secondary == .media ? 2 : 1) + 8))
             }
+            .offset(x: -model.islandShift)
             .shadow(color: .black.opacity(shadowOpacity(p)), radius: p == .expanded ? 24 : 10, y: p == .expanded ? 10 : 4)
             // Ohne echte Notch: im Ruhezustand unsichtbar – außer „Notch simulieren“ ist an
             .opacity(!model.hasNotch && p == .idle && !simulateNotch ? 0 : 1)
@@ -84,9 +87,19 @@ struct CompactView: View {
             PermissionView()
         } else {
             HStack(spacing: 0) {
-                CompactLeading(kind: kind).frame(maxWidth: .infinity, alignment: .leading)
-                Color.clear.frame(width: model.notchSize.width)
-                CompactTrailing(kind: kind).frame(maxWidth: .infinity, alignment: .trailing)
+                if model.compactLayout.dropTrailing {
+                    CompactLeading(kind: kind).frame(maxWidth: .infinity, alignment: .leading)
+                    Color.clear.frame(width: max(0, model.notchSize.width - 9))
+                } else if model.islandShift > 0 {
+                    // Rechts ist kein Platz: beide Flügel links der Notch, rechts bleibt nur die Notch selbst
+                    CompactLeading(kind: kind).frame(maxWidth: .infinity, alignment: .leading)
+                    CompactTrailing(kind: kind).padding(.trailing, 8)
+                    Color.clear.frame(width: max(0, model.notchSize.width - 9))
+                } else {
+                    CompactLeading(kind: kind).frame(maxWidth: .infinity, alignment: .leading)
+                    Color.clear.frame(width: model.notchSize.width)
+                    CompactTrailing(kind: kind).frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
             .padding(.horizontal, 9)
             .frame(height: model.notchSize.height)

@@ -339,6 +339,12 @@ final class IslandModel: ObservableObject {
     }
 
     func bodySize(_ p: Presentation) -> CGSize {
+        var s = naturalBodySize(p)
+        if case .compact(let k) = p, compactLayout.dropTrailing { s.width -= wing(k) }
+        return s
+    }
+
+    private func naturalBodySize(_ p: Presentation) -> CGSize {
         let n = notchSize
         switch p {
         case .idle: return n
@@ -464,17 +470,35 @@ final class IslandModel: ObservableObject {
     @Published var menuBarRightLimit: CGFloat?
     @Published var menuBarLeftLimit: CGFloat?
 
-    /// Die Blase neben der Insel wandert nach links, wenn sie rechts Menüleisten-Symbole verdecken würde und links Platz ist.
-    var bubbleOnLeft: Bool {
-        guard secondary != nil, let primary = NSScreen.screens.first, abs(primary.frame.width - screenWidth) < 1 else { return false }
-        let d = notchSize.height
-        let bubble = d * (secondary == .media ? 2 : 1) + 8
-        let half = outerSize(presentation).width / 2
+    /// Lage der kleinen Insel neben der Notch: Wäre rechts kein Platz (Menüleisten-Symbole, macOS-Pills), wächst die
+    /// Insel nach links statt nach rechts, und die Blase wandert auf die linke Seite – rechts wird nichts verdeckt.
+    struct CompactLayout: Equatable { var shift: CGFloat = 0; var bubbleLeft = false; var dropTrailing = false; var hideBubble = false }
+
+    var compactLayout: CompactLayout {
+        guard case .compact = presentation, let primary = NSScreen.screens.first,
+              abs(primary.frame.width - screenWidth) < 1, let limitR = menuBarRightLimit else { return CompactLayout() }
         let mid = primary.frame.midX
-        guard let r = menuBarRightLimit, r < mid + half + bubble + 4 else { return false }
-        let l = menuBarLeftLimit ?? 0
-        return l < mid - half - bubble - 4
+        guard case .compact(let k) = presentation else { return CompactLayout() }
+        let r0 = radii(presentation).top
+        let half = naturalBodySize(presentation).width / 2 + r0
+        let right = mid + half, left = mid - half
+        let R = limitR - 6
+        let L = (menuBarLeftLimit ?? 0) + 6
+        let bubble: CGFloat = secondary.map { notchSize.height * ($0 == .media ? 2 : 1) + 8 } ?? 0
+        let maxShift = wing(k)   // so weit wandert der rechte Flügel nach links
+        // a) wie gewohnt, Blase rechts
+        if right + bubble <= R { return CompactLayout(shift: 0, bubbleLeft: false) }
+        // b) Insel passt rechts, nur die Blase nach links
+        if right <= R, bubble > 0, left - bubble >= L { return CompactLayout(shift: 0, bubbleLeft: true) }
+        // c) rechter Flügel zieht nach links (Inhalt links der Notch), Blase ebenfalls links
+        if maxShift > 0, left - maxShift - bubble >= L { return CompactLayout(shift: maxShift, bubbleLeft: bubble > 0) }
+        // d) Nirgends Platz: rechten Flügel weglassen (Details beim Aufklappen), die Insel endet an der Notch
+        let bl = bubble > 0 && left - bubble >= L
+        return CompactLayout(shift: maxShift / 2, bubbleLeft: bl, dropTrailing: true, hideBubble: bubble > 0 && !bl)
     }
+
+    var bubbleOnLeft: Bool { compactLayout.bubbleLeft }
+    var islandShift: CGFloat { compactLayout.shift }
 
     var secondary: ActivityKind? {
         guard case .compact(let k) = presentation, k != .ringing, k != .permission else { return nil }

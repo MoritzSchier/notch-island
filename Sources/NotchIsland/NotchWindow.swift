@@ -117,7 +117,8 @@ final class NotchWindowController: NSObject {
         let s = model.outerSize(p)
         var rect = NSRect(x: f.midX - s.width / 2, y: f.maxY - s.height, width: s.width, height: s.height)
         // Blase rechts neben der Insel (Musik ist ein doppelt so breites Oval)
-        if let sec = model.secondary {
+        rect.origin.x -= model.islandShift
+        if let sec = model.secondary, !model.compactLayout.hideBubble {
             let extra = model.notchSize.height * (sec == .media ? 2 : 1) + 10
             rect.size.width += extra
             if model.bubbleOnLeft { rect.origin.x -= extra }

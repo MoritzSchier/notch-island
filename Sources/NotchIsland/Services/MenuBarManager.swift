@@ -51,6 +51,7 @@ final class MenuBarManager: ObservableObject {
     var available: Bool { agentPID != nil }
 
     private var spacerItem: NSStatusItem?
+    private var lastSymbol = ""
     private weak var mainItem: NSStatusItem?
     private var clickMonitor: Any?
     private var fitTimer: Timer?
@@ -87,6 +88,13 @@ final class MenuBarManager: ObservableObject {
     }
 
     private func applyEnabled() {
+        let symbol = enabled ? "chevron.left.2" : "capsule.fill"
+        if let b = mainItem?.button, lastSymbol != symbol {
+            lastSymbol = symbol
+            let img = NSImage(systemSymbolName: symbol, accessibilityDescription: Self.mainLabel)
+            img?.isTemplate = true
+            b.image = img
+        }
         if enabled {
             if spacerItem == nil { createSpacer() }
             if fitTimer == nil {
@@ -320,28 +328,33 @@ final class MenuBarManager: ObservableObject {
         busy = true
         setSpacer(18)   // greifbar machen
         var plan: [(String, (Snapshot) -> (CGPoint, CGFloat)?)] = []
-
-        // 1. eigenes Menü ganz nach rechts (hinter das letzte Fremd-Symbol)
-        plan.append(("main", { s in
-            guard let m = s.main, let last = s.entries.last(where: { !$0.hidden })?.frame, last.maxX > m.1.maxX else { return nil }
-            return (CGPoint(x: m.1.midX, y: m.1.midY), last.maxX - 3)
-        }))
-        // 2. wichtige Symbole – in ihrer bisherigen Reihenfolge – direkt vor das eigene Menü
         let tops = snapshot().entries.filter { placement($0) == .top }.map(\.bundleID)
-        for b in tops {
+
+        // Ziel (links → rechts): [seltene … | macOS-Pfeil] [Platzhalter] [Ausklapp-Menü] [wichtige …] [System]
+        // 1. wichtige Symbole – in ihrer bisherigen Reihenfolge – ganz nach rechts
+        for (i, b) in tops.enumerated() {
             plan.append((b, { s in
-                guard let e = s.entries.first(where: { $0.bundleID == b }), let f = e.frame, let m = s.main else { return nil }
-                // Schon im Block der wichtigen direkt vor dem Menü? Dann liegen lassen.
-                let between = s.entries.filter { ($0.frame?.minX ?? -1) > f.minX && ($0.frame?.maxX ?? 9999) <= m.1.minX + 1 }
-                if f.maxX <= m.1.minX + 1, between.allSatisfy({ tops.contains($0.bundleID) }) { return nil }
-                return (CGPoint(x: f.midX, y: f.midY), m.1.minX + 3)
+                guard let f = s.entries.first(where: { $0.bundleID == b })?.frame,
+                      let last = s.entries.compactMap(\.frame).map(\.maxX).max() else { return nil }
+                // Rechts davon nur noch spätere wichtige? Dann liegt es schon richtig.
+                let right = s.entries.filter { ($0.frame?.minX ?? -1) > f.minX }
+                if right.allSatisfy({ (tops.firstIndex(of: $0.bundleID) ?? -1) > i }) { return nil }
+                return (CGPoint(x: f.midX, y: f.midY), last - 3)
             }))
         }
-        // 3. Platzhalter vor das erste wichtige Symbol
+        // 2. Ausklapp-Menü direkt vor das erste wichtige Symbol
+        plan.append(("main", { s in
+            guard let m = s.main?.1, let first = s.entries.first(where: { !$0.hidden && tops.contains($0.bundleID) })?.frame else { return nil }
+            let between = s.entries.filter { ($0.frame?.minX ?? -1) > m.minX && ($0.frame?.maxX ?? 9999) <= first.minX + 1 }
+            if m.maxX <= first.minX + 1, between.isEmpty { return nil }
+            return (CGPoint(x: m.midX, y: m.midY), first.minX + 3)
+        }))
+        // 3. Platzhalter direkt vor das Ausklapp-Menü
         plan.append(("spacer", { s in
-            guard let sp = s.spacer, let first = s.entries.first(where: { !$0.hidden && tops.contains($0.bundleID) })?.frame ?? s.main?.1 else { return nil }
-            guard sp.1.maxX > first.minX + 1 || sp.1.maxX < first.minX - 40 else { return nil }
-            return (CGPoint(x: sp.1.midX, y: sp.1.midY), first.minX + 3)
+            guard let sp = s.spacer?.1, let m = s.main?.1 else { return nil }
+            let between = s.entries.filter { ($0.frame?.minX ?? -1) > sp.minX && ($0.frame?.maxX ?? 9999) <= m.minX + 1 }
+            if sp.maxX <= m.minX + 1, between.isEmpty { return nil }
+            return (CGPoint(x: sp.midX, y: sp.midY), m.minX + 3)
         }))
 
         var moved = 0
@@ -487,7 +500,7 @@ final class MenuBarManager: ObservableObject {
     private func updateLimits() {
         guard AXIsProcessTrusted(), !busy else { return }
         let m = IslandModel.shared
-        guard m.secondary != nil || m.menuBarRightLimit == nil else { return }   // nur rechnen, wenn es gebraucht wird
+        if case .compact = m.presentation {} else if m.menuBarRightLimit != nil { return }   // nur rechnen, wenn es gebraucht wird
         let right = available ? snapshot().firstVisibleX : nil
         var left: CGFloat?
         if let app = NSWorkspace.shared.frontmostApplication {

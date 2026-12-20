@@ -293,7 +293,7 @@ enum DevBridge {
         case "mbopen": if parts.count > 1 { MenuBarManager.shared.open(parts[1]) }
         case "mbmenus": log("Menüfenster:\n" + MenuBarManager.shared.menuWindowsDebug())
         case "mbon": UserDefaults.standard.set(parts.count < 2 || parts[1] != "0", forKey: MenuBarManager.enabledKey)
-        case "mblimits": let m = IslandModel.shared; log("Grenzen: rechts \(String(describing: m.menuBarRightLimit)) links \(String(describing: m.menuBarLeftLimit)) blaseLinks=\(m.bubbleOnLeft) secondary=\(String(describing: m.secondary))")
+        case "mblimits": let m = IslandModel.shared; log("Grenzen: rechts \(String(describing: m.menuBarRightLimit)) links \(String(describing: m.menuBarLeftLimit)) layout=\(m.compactLayout) outer=\(m.outerSize(m.presentation)) secondary=\(String(describing: m.secondary))")
         case "quit": NSApp.terminate(nil)
         default: break
         }
