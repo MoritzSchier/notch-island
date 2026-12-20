@@ -32,7 +32,7 @@ struct MenuBarOptionsView: View {
                         if let m = message { Text(m).font(.caption).foregroundStyle(.secondary) }
                     }
                     if mb.pillMode {
-                        Text(tr("Platzhalter: eine leere Live-Aktivität direkt neben der Notch (unter der Insel). So bleibt alles Übrige rechtsbündig, und die Insel muss nicht ausweichen."))
+                        Text(tr("Platzhalter: Solange die Insel etwas zeigt, hält eine leere Live-Aktivität neben der Notch den Platz frei – alles Übrige bleibt rechtsbündig, und die Insel muss nicht ausweichen. Im Ruhezustand übernimmt ein unsichtbarer Platzhalter in der Leiste."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Text(tr("Beim Anordnen bewegt sich der Mauszeiger kurz (Symbole werden mit ⌘ verschoben). Neue Apps später einfach erneut anordnen."))

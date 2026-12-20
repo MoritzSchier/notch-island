@@ -738,6 +738,6 @@ extension Loc {
         "Automatisch (Menü)": "Automatic (menu)",
         "Immer oben": "Always on top",
         "Ins Menü": "In menu",
-        "Platzhalter: eine leere Live-Aktivität direkt neben der Notch (unter der Insel). So bleibt alles Übrige rechtsbündig, und die Insel muss nicht ausweichen.": "Placeholder: an empty Live Activity right next to the notch (under the island). Everything else stays right-aligned and the island doesn't have to move aside.",
+        "Platzhalter: Solange die Insel etwas zeigt, hält eine leere Live-Aktivität neben der Notch den Platz frei – alles Übrige bleibt rechtsbündig, und die Insel muss nicht ausweichen. Im Ruhezustand übernimmt ein unsichtbarer Platzhalter in der Leiste.": "Placeholder: while the island shows something, an empty Live Activity next to the notch holds the space – everything else stays right-aligned and the island doesn't have to move aside. When idle, an invisible placeholder in the menu bar takes over.",
     ]
 }

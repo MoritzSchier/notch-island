@@ -13,7 +13,9 @@ struct NotchIslandWidgets: WidgetBundle {
 struct SpacerActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NotchSpacerAttributes.self) { _ in
-            Color.black.frame(height: 1)
+            Color.clear.frame(height: 1)
+                .activityBackgroundTint(Color.clear)
+                .activitySystemActionForegroundColor(Color.clear)
         } dynamicIsland: { ctx in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.center) { EmptyView() }
@@ -24,6 +26,7 @@ struct SpacerActivityWidget: Widget {
             } minimal: {
                 Color.clear.frame(width: 1, height: 1)
             }
+            .keylineTint(Color.clear)
         }
     }
 }

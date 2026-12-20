@@ -293,6 +293,7 @@ enum DevBridge {
         case "mbopen": if parts.count > 1 { MenuBarManager.shared.open(parts[1]) }
         case "mbmenus": log("Menüfenster:\n" + MenuBarManager.shared.menuWindowsDebug())
         case "pill": SpacerPill.set(width: parts.count > 1 ? Double(parts[1]) ?? 80 : 80); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("Pill: " + SpacerPill.describe()) }
+        case "mbswitch": MenuBarManager.shared.forcedState = parts.count > 1 ? (parts[1] == "auto" ? nil : parts[1] == "1") : nil
         case "pillend": SpacerPill.end()
         case "pillstate": log("Pill: " + SpacerPill.describe())
         case "mbon": UserDefaults.standard.set(parts.count < 2 || parts[1] != "0", forKey: MenuBarManager.enabledKey)
