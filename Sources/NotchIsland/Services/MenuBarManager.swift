@@ -48,6 +48,24 @@ final class MenuBarManager: ObservableObject {
     static let spacerLabel = "Notch Island – Platzhalter"
 
     var enabled: Bool { UserDefaults.standard.bool(forKey: Self.enabledKey) }
+
+    /// Platzhalter als Live-Aktivität ganz links neben der Notch (macOS 27.3+). Dann bleibt rechts alles
+    /// rechtsbündig – auch der macOS-Pfeil –, und die Insel liegt nur über Pills, sie muss nicht ausweichen.
+    var pillMode: Bool { SpacerPill.supported && SpacerPill.enabled && !UserDefaults.standard.bool(forKey: "menuBarNoPill") }
+    /// Für die Insel (wird oft abgefragt): zuletzt bekannter Stand
+    private(set) var pillActiveForIsland = false
+
+    private var spacerLength: CGFloat {
+        pillMode ? CGFloat(SpacerPill.currentWidth ?? 1) : (spacerItem?.length ?? 1)
+    }
+
+    private func setSpacerLength(_ l: CGFloat) {
+        if pillMode {
+            let w = Double(max(1, min(900, l.rounded())))
+            SpacerPill.set(width: w)
+            UserDefaults.standard.set(w, forKey: Self.spacerKey)
+        } else { setSpacer(l) }
+    }
     var available: Bool { agentPID != nil }
 
     private var spacerItem: NSStatusItem?
@@ -88,7 +106,9 @@ final class MenuBarManager: ObservableObject {
     }
 
     private func applyEnabled() {
-        let symbol = enabled ? "chevron.left.2" : "capsule.fill"
+        let pa = enabled && pillMode
+        if pa != pillActiveForIsland { pillActiveForIsland = pa; IslandModel.shared.objectWillChange.send() }
+        let symbol = enabled && !pillMode ? "chevron.left.2" : "capsule.fill"
         if let b = mainItem?.button, lastSymbol != symbol {
             lastSymbol = symbol
             let img = NSImage(systemSymbolName: symbol, accessibilityDescription: Self.mainLabel)
@@ -96,7 +116,10 @@ final class MenuBarManager: ObservableObject {
             b.image = img
         }
         if enabled {
-            if spacerItem == nil { createSpacer() }
+            if pillMode {
+                if let s = spacerItem { NSStatusBar.system.removeStatusItem(s); spacerItem = nil }
+                if !SpacerPill.isActive { SpacerPill.set(width: max(1, UserDefaults.standard.double(forKey: Self.spacerKey))) }
+            } else if spacerItem == nil { createSpacer() }
             if fitTimer == nil {
                 let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.fit() }
                 RunLoop.main.add(t, forMode: .common)
@@ -106,6 +129,7 @@ final class MenuBarManager: ObservableObject {
         } else {
             fitTimer?.invalidate(); fitTimer = nil
             if let s = spacerItem { NSStatusBar.system.removeStatusItem(s); spacerItem = nil }
+            SpacerPill.end()
         }
     }
 
@@ -293,26 +317,34 @@ final class MenuBarManager: ObservableObject {
 
     /// Wächst oder schrumpft den Platzhalter, bis alle selten genutzten Symbole ausgeblendet und alle wichtigen sichtbar sind.
     func fit(iterations: Int = 14) {
-        guard enabled, !busy, !fitting, spacerItem != nil else { refresh(); return }
+        guard enabled, !busy, !fitting else { refresh(); return }
+        let pill = pillMode
+        if pill, !SpacerPill.isActive { SpacerPill.set(width: Double(spacerLength)) }   // vom System beendet → neu
+        guard pill || spacerItem != nil else { refresh(); return }
         fitting = true
         func step(_ left: Int) {
             let s = snapshot()
             entries = s.entries
-            guard !s.expanded, left > 0, let item = spacerItem else { fitting = false; return }
+            guard !s.expanded, left > 0 else { fitting = false; return }
             let visibleMenu = s.entries.filter { !$0.hidden && placement($0) == .menu }
             let hiddenTop = s.entries.filter { $0.hidden && placement($0) == .top }
+            let length = spacerLength
             var delta: CGFloat = 0
-            if let sp = s.spacer {
+            if pill {
+                // Die Pill liegt links von allem – jedes sichtbare seltene Symbol lässt sich wegschieben.
+                if !visibleMenu.isEmpty { delta = visibleMenu.reduce(0) { $0 + ($1.frame?.width ?? 0) + 8 } }
+                else if (!hiddenTop.isEmpty || s.main == nil), length > 1 { delta = -min(length - 1, CGFloat(max(1, hiddenTop.count)) * 40) }
+            } else if let sp = s.spacer {
                 // Nur Symbole links vom Platzhalter lassen sich so ausblenden – rechts davon hilft nur Neu-Anordnen.
                 let pushable = visibleMenu.filter { ($0.frame?.maxX ?? 0) <= sp.1.minX + 1 }
                 if !pushable.isEmpty { delta = pushable.reduce(0) { $0 + ($1.frame?.width ?? 0) + 8 } }
-                else if !hiddenTop.isEmpty, item.length > 1 { delta = -min(item.length - 1, CGFloat(hiddenTop.count) * 40) }
-            } else if item.length > 1 {
-                delta = -min(item.length - 1, 40)  // Platzhalter selbst verdrängt → kleiner
+                else if !hiddenTop.isEmpty, length > 1 { delta = -min(length - 1, CGFloat(hiddenTop.count) * 40) }
+            } else if length > 1 {
+                delta = -min(length - 1, 40)  // Platzhalter selbst verdrängt → kleiner
             }
             guard delta != 0 else { fitting = false; return }
-            setSpacer(item.length + delta)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { step(left - 1) }
+            setSpacerLength(length + delta)
+            DispatchQueue.main.asyncAfter(deadline: .now() + (pill ? 1.4 : 0.35)) { step(left - 1) }
         }
         step(iterations)
     }
@@ -324,9 +356,10 @@ final class MenuBarManager: ObservableObject {
         guard !busy else { return }
         guard AXIsProcessTrusted() else { completion?(tr("Bedienungshilfen-Freigabe fehlt")); return }
         guard available else { completion?(tr("Benötigt macOS 27")); return }
-        if spacerItem == nil { createSpacer() }
+        let pill = pillMode
+        if !pill, spacerItem == nil { createSpacer() }
         busy = true
-        setSpacer(18)   // greifbar machen
+        if pill { setSpacerLength(1) } else { setSpacer(18) }   // Platz freigeben bzw. greifbar machen
         var plan: [(String, (Snapshot) -> (CGPoint, CGFloat)?)] = []
         let tops = snapshot().entries.filter { placement($0) == .top }.map(\.bundleID)
 
@@ -342,20 +375,27 @@ final class MenuBarManager: ObservableObject {
                 return (CGPoint(x: f.midX, y: f.midY), last - 3)
             }))
         }
+        // Mit Pill: macOS-Pfeil steht direkt vor den wichtigen, das Notch-Island-Menü ganz rechts
+        if pill {
+            plan.append(("main", { s in
+                guard let m = s.main?.1, let last = s.entries.compactMap(\.frame).map(\.maxX).max(), last > m.maxX else { return nil }
+                return (CGPoint(x: m.midX, y: m.midY), last - 3)
+            }))
+        }
         // 2. Ausklapp-Menü direkt vor das erste wichtige Symbol
-        plan.append(("main", { s in
+        if !pill { plan.append(("main", { s in
             guard let m = s.main?.1, let first = s.entries.first(where: { !$0.hidden && tops.contains($0.bundleID) })?.frame else { return nil }
             let between = s.entries.filter { ($0.frame?.minX ?? -1) > m.minX && ($0.frame?.maxX ?? 9999) <= first.minX + 1 }
             if m.maxX <= first.minX + 1, between.isEmpty { return nil }
             return (CGPoint(x: m.midX, y: m.midY), first.minX + 3)
-        }))
+        })) }
         // 3. Platzhalter direkt vor das Ausklapp-Menü
-        plan.append(("spacer", { s in
+        if !pill { plan.append(("spacer", { s in
             guard let sp = s.spacer?.1, let m = s.main?.1 else { return nil }
             let between = s.entries.filter { ($0.frame?.minX ?? -1) > sp.minX && ($0.frame?.maxX ?? 9999) <= m.minX + 1 }
             if sp.maxX <= m.minX + 1, between.isEmpty { return nil }
             return (CGPoint(x: sp.midX, y: sp.midY), m.minX + 3)
-        }))
+        })) }
 
         var moved = 0
         func run(_ i: Int) {
@@ -517,7 +557,7 @@ final class MenuBarManager: ObservableObject {
 
     func describe() -> String {
         let s = snapshot()
-        var out = "Überlauf: \(s.indicatorFrame.map { "\(Int($0.minX))" } ?? "–") offen=\(s.expanded) · Menü \(s.main.map { "\(Int($0.1.minX))" } ?? "versteckt") · Platzhalter \(s.spacer.map { "\(Int($0.1.minX))+\(Int($0.1.width))" } ?? "versteckt") (Länge \(Int(spacerItem?.length ?? 0))) · aktiv=\(enabled)\n"
+        var out = "Überlauf: \(s.indicatorFrame.map { "\(Int($0.minX))" } ?? "–") offen=\(s.expanded) · Menü \(s.main.map { "\(Int($0.1.minX))" } ?? "versteckt") · Platzhalter \(s.spacer.map { "\(Int($0.1.minX))+\(Int($0.1.width))" } ?? "versteckt") (Länge \(Int(spacerLength))) · Pill=\(pillMode) · aktiv=\(enabled)\n"
         out += s.entries.map { "\($0.frame.map { "\(Int($0.minX))+\(Int($0.width))" } ?? "versteckt") \($0.name) [\($0.bundleID)] → \(placement($0).rawValue) (\(reason($0)), \(clicks($0.bundleID)) Klicks)" }.joined(separator: "\n")
         return out
     }

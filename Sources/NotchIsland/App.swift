@@ -221,6 +221,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) { rebuildMenu(menu) }
 
+    func applicationWillTerminate(_ notification: Notification) { SpacerPill.endSync() }
+
     @objc private func openIsland() {
         IslandModel.shared.expand()
         IslandModel.shared.hold("menu", max: 8)

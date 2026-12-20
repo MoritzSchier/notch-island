@@ -31,6 +31,10 @@ struct MenuBarOptionsView: View {
                         if mb.busy { ProgressView().controlSize(.small) }
                         if let m = message { Text(m).font(.caption).foregroundStyle(.secondary) }
                     }
+                    if mb.pillMode {
+                        Text(tr("Platzhalter: eine leere Live-Aktivität direkt neben der Notch (unter der Insel). So bleibt alles Übrige rechtsbündig, und die Insel muss nicht ausweichen."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text(tr("Beim Anordnen bewegt sich der Mauszeiger kurz (Symbole werden mit ⌘ verschoben). Neue Apps später einfach erneut anordnen."))
                         .font(.caption).foregroundStyle(.secondary)
                     if !AXIsProcessTrusted() {

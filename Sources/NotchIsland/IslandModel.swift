@@ -475,6 +475,8 @@ final class IslandModel: ObservableObject {
     struct CompactLayout: Equatable { var shift: CGFloat = 0; var bubbleLeft = false; var dropTrailing = false; var hideBubble = false }
 
     var compactLayout: CompactLayout {
+        // Mit Platzhalter-Pill liegen rechts neben der Notch nur Pills – die Insel bleibt, wie sie ist.
+        guard !MenuBarManager.shared.pillActiveForIsland else { return CompactLayout() }
         guard case .compact = presentation, let primary = NSScreen.screens.first,
               abs(primary.frame.width - screenWidth) < 1, let limitR = menuBarRightLimit else { return CompactLayout() }
         let mid = primary.frame.midX
