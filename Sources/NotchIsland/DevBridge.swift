@@ -287,6 +287,11 @@ enum DevBridge {
                 try? txt.write(to: dir.appendingPathComponent("nctree.txt"), atomically: true, encoding: .utf8)
                 log("nctree.txt geschrieben (\(txt.count) Zeichen)")
             }
+        case "count":
+            func t(_ l: [SessionStatus]) -> String { l.map(\.rawValue).joined(separator: ",") }
+            let c = ClaudeService.shared
+            log("Zählung Claude: Liste=[\(t(ClaudeTabView.items().map(\.status)))] Insel=[\(t(ClaudeTabView.activeStatuses))] Zahl=\(ClaudeTabView.activeStatuses.busyCount) · Chats=\(c.desktopSessions.map { "\($0.state)\($0.url == nil ? "" : "+url")" }) Code=[\(t(SessionStore.shared.sessions.map { SessionStore.shared.displayStatus($0) }))]")
+            log("Zählung Gemini: Liste=[\(t(GeminiTabView.items().map(\.status)))] Insel=[\(t(GeminiTabView.activeStatuses))]")
         case "waitnote": ClaudeService.shared.receivedNote(title: parts.dropFirst().joined(separator: " "), body: "Claude benötigt deine Eingabe, um fortzufahren")
         case "waitstate":
             let c = ClaudeService.shared

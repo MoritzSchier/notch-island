@@ -352,8 +352,8 @@ final class IslandModel: ObservableObject {
         switch k {
         case .media: w = 36
         case .call: w = 54
-        case .claude: w = ClaudeService.shared.activeSessionCount > 1 ? 46 : 32
-        case .gemini: w = GeminiService.shared.activeSessionCount > 1 ? 46 : 32
+        case .claude: w = 34 + CompactCount.width(ClaudeTabView.activeStatuses.busyCount)
+        case .gemini: w = 34 + CompactCount.width(GeminiTabView.activeStatuses.busyCount)
         case .ringing, .permission: return 0
         default: w = 32
         }
@@ -367,8 +367,8 @@ final class IslandModel: ObservableObject {
         switch k {
         case .media: return 36
         case .timer, .pomodoro, .claude, .gemini: return 54
-        case .sessions: return StatusDots.width(SessionStore.shared.activeStatuses.count)
-        case .geminiSessions: return StatusDots.width(GeminiSessionStore.shared.activeStatuses.count)
+        case .sessions: return StatusDots.width(ClaudeTabView.activeStatuses.count)
+        case .geminiSessions: return StatusDots.width(GeminiTabView.activeStatuses.count)
         case .call: return CallMonitor.shared.micMuted ? 74 : 54
         case .meeting: return 76
         case .download: return DownloadMonitor.shared.active.first?.progress == nil ? 68 : 34

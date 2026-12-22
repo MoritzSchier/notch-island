@@ -94,6 +94,42 @@ final class LayoutAndListTests: XCTestCase {
         XCTAssertEqual(ClaudeTabView.merge(code: [code], desktop: [twin]).count, 2)
     }
 
+    func testCompactIslandCountsWhatTheListShows() {
+        let now = Date()
+        func code(_ id: String, _ st: SessionStatus) -> ClaudeSession {
+            var s = ClaudeSession(sessionId: id, status: st, project: id, cwd: "/tmp/" + id, startedAt: now, updatedAt: now)
+            s.entrypoint = "cli"
+            return s
+        }
+        func chat(_ n: String, _ st: DesktopSession.State, age: TimeInterval = 0) -> DesktopSession {
+            DesktopSession(id: "desktop:" + n, name: n, state: st, startedAt: now, updatedAt: now.addingTimeInterval(-age))
+        }
+        // Zwei App-Chats und zwei Terminals laufen: vier, nicht zwei
+        let l = ClaudeTabView.merge(code: [code("a", .working), code("b", .blocked), code("c", .ready)],
+                                    desktop: [chat("X", .running), chat("Y", .waiting), chat("alt", .done, age: 400), chat("neu", .done, age: 20)])
+        XCTAssertEqual(l.map(\.status).busyCount, 4)
+        XCTAssertEqual(l.filter { $0.status == .done }.map(\.name), ["neu"], "Nach 5 Minuten zählt fertig nicht mehr")
+        XCTAssertEqual(l.count, 7)
+        // Neuer Chat ohne Namen neben ruhenden Sitzungen zählt
+        XCTAssertEqual(ClaudeTabView.merge(code: [code("c", .ready)], desktop: [chat("Claude", .running)]).map(\.status).busyCount, 1)
+    }
+
+    func testTwoChatsWithTheSameNameAreTwo() {
+        let el = AXUIElementCreateSystemWide()
+        typealias Chat = ClaudeService.DesktopChatState
+        let a = Chat(title: "Neuer Chat", generating: true, waiting: false, button: nil, url: "u/1")
+        let b = Chat(title: "Neuer Chat", generating: true, waiting: false, button: nil, url: "u/2")
+        XCTAssertFalse(ClaudeService.contains([a], b))
+        XCTAssertTrue(ClaudeService.contains([a], a), "Angepinnt und unter „Letzte“: derselbe Chat")
+        var w = ClaudeService.DesktopWindowState(window: el, title: "Anderer", generating: true, waiting: false)
+        w.sidebarChats = [a, b]
+        var list: [DesktopSession] = []
+        for _ in 0..<2 { ClaudeService.mergeSessions(&list, windows: [w], app: "Claude", prefix: "d:", complete: true) }
+        XCTAssertEqual(list.count, 2)
+        XCTAssertEqual(Set(list.map(\.id)).count, 2)
+        XCTAssertEqual(ClaudeTabView.merge(code: [], desktop: list).count, 2)
+    }
+
     // MARK: Timer und Termine
 
     func testTimersSortRunningBeforePausedAndByRemainingTime() {

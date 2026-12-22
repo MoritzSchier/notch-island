@@ -23,20 +23,26 @@ extension View {
 // MARK: - Statuspunkte in der kleinen Insel
 
 /// Ein Punkt je Sitzung, in der etwas passiert (arbeitet, wartet, frisch fertig). Ruhende Sitzungen zählen nicht –
-/// ab fünf Punkten zweizeilig, damit die Insel schmal bleibt.
+/// ab fünf Punkten zweizeilig, damit die Insel schmal bleibt, ab neun als Zahl.
 struct StatusDots: View {
     let statuses: [SessionStatus]
     static let maxDots = 8
 
     static func columns(_ n: Int) -> Int { n <= 4 ? max(1, n) : Int(ceil(Double(min(n, maxDots)) / 2)) }
-    static func width(_ n: Int) -> CGFloat { max(30, CGFloat(columns(n)) * 11 + 16) }
+    static func width(_ n: Int) -> CGFloat { n > maxDots ? 48 : max(30, CGFloat(columns(n)) * 11 + 16) }
 
     var body: some View {
-        let list = Array(statuses.prefix(Self.maxDots))
-        let cols = Self.columns(list.count)
-        VStack(alignment: .leading, spacing: 4) {
-            row(Array(list.prefix(cols)), size: list.count > 4 ? 6 : 7)
-            if list.count > 4 { row(Array(list.dropFirst(cols)), size: 6) }
+        if statuses.count > Self.maxDots {
+            HStack(spacing: 4) {
+                SessionDot(status: statuses[0], size: 7)   // das Dringendste
+                Text("\(statuses.count)").font(.system(size: 12, weight: .bold).monospacedDigit()).foregroundStyle(.white)
+            }
+        } else {
+            let cols = Self.columns(statuses.count)
+            VStack(alignment: .leading, spacing: 4) {
+                row(Array(statuses.prefix(cols)), size: statuses.count > 4 ? 6 : 7)
+                if statuses.count > 4 { row(Array(statuses.dropFirst(cols)), size: 6) }
+            }
         }
     }
 
@@ -47,16 +53,9 @@ struct StatusDots: View {
     }
 }
 
-extension SessionStore {
-    var activeStatuses: [SessionStatus] {
-        sessions.map { displayStatus($0) }.filter { $0 != .ready }.sorted { $0.urgency < $1.urgency }
-    }
-}
-
-extension GeminiSessionStore {
-    var activeStatuses: [SessionStatus] {
-        sessions.map { displayStatus($0) }.filter { $0 != .ready }.sorted { $0.urgency < $1.urgency }
-    }
+extension Array where Element == SessionStatus {
+    /// Läuft oder wartet – ohne die fertigen
+    var busyCount: Int { filter { $0 == .working || $0 == .blocked }.count }
 }
 
 extension SessionStatus {

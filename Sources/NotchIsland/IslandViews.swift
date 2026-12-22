@@ -111,6 +111,21 @@ struct CompactView: View {
     }
 }
 
+/// Anzahl neben dem Symbol. Feste Eigenbreite: Wird es eng, darf alles andere nachgeben, nur die Zahl nicht.
+struct CompactCount: View {
+    let count: Int
+    let color: Color
+    static func width(_ n: Int) -> CGFloat { n > 1 ? (n > 9 ? 22 : 14) : 0 }
+
+    var body: some View {
+        Text("\(count)")
+            .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+            .foregroundStyle(color)
+            .fixedSize()
+            .padding(.leading, 2)
+    }
+}
+
 struct CompactLeading: View {
     let kind: ActivityKind
     var small = false
@@ -124,12 +139,12 @@ struct CompactLeading: View {
 
     private var isWorking: Bool {
         if claude.current?.state == .running { return true }
-        return sessionStore.sessions.contains { sessionStore.displayStatus($0) == .working }
+        return ClaudeTabView.activeStatuses.contains(.working)
     }
 
     private var isGeminiWorking: Bool {
         if gemini.current?.state == .running { return true }
-        return geminiStore.sessions.contains { geminiStore.displayStatus($0) == .working }
+        return GeminiTabView.activeStatuses.contains(.working)
     }
 
     var body: some View {
@@ -163,24 +178,18 @@ struct CompactLeading: View {
                 HStack(spacing: 2) {
                     // Dreht sich nur, solange wirklich gearbeitet wird – fertige Sitzungen zeigen den Stern ruhig
                     ClaudeGlyph(size: small ? 12 : 14, spinning: isWorking)
-                    // Mehrere Claude-Desktop-Fenster gleichzeitig aktiv: Anzahl anzeigen
-                    if !small, kind == .claude, claude.activeSessionCount > 1 {
-                        Text("\(claude.activeSessionCount)")
-                            .font(.system(size: 9, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 3.5).padding(.vertical, 0.5)
-                            .background(Capsule().fill(Color.claude))
+                    // Laufen oder warten mehrere (App-Chats und Claude Code zusammen): Anzahl anzeigen
+                    let count = ClaudeTabView.activeStatuses.busyCount
+                    if !small, kind == .claude, count > 1 {
+                        CompactCount(count: count, color: .claude)
                     }
                 }
             case .gemini, .geminiSessions:
                 HStack(spacing: 2) {
                     GeminiGlyph(size: small ? 12 : 14, spinning: isGeminiWorking)
-                    if !small, kind == .gemini, gemini.activeSessionCount > 1 {
-                        Text("\(gemini.activeSessionCount)")
-                            .font(.system(size: 9, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 3.5).padding(.vertical, 0.5)
-                            .background(Capsule().fill(Color.gemini))
+                    let count = GeminiTabView.activeStatuses.busyCount
+                    if !small, kind == .gemini, count > 1 {
+                        CompactCount(count: count, color: .gemini)
                     }
                 }
             case .meeting:
@@ -254,7 +263,7 @@ struct CompactTrailing: View {
                     }
                 }
             case .sessions:
-                StatusDots(statuses: sessionStore.activeStatuses)
+                StatusDots(statuses: ClaudeTabView.activeStatuses)
             case .gemini:
                 if let p = gemini.current?.effectiveProgress {
                     ProgressRing(progress: p, color: .gemini, lineWidth: 2.5).frame(width: 15, height: 15)
@@ -265,7 +274,7 @@ struct CompactTrailing: View {
                     }
                 }
             case .geminiSessions:
-                StatusDots(statuses: geminiStore.activeStatuses)
+                StatusDots(statuses: GeminiTabView.activeStatuses)
             case .meeting:
                 TimelineView(.periodic(from: .now, by: 15)) { ctx in
                     Text(cal.soon.map { CalendarService.shortCountdown(to: $0.start, now: ctx.date) } ?? "")

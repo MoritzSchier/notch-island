@@ -428,7 +428,7 @@ final class ClaudeService: ObservableObject {
                 // Chats in der Seitenleiste sind Links („<Titel> Läuft“), Projekte/Bereiche Buttons
                 if inSidebar && role == "AXLink" {
                     if let chat = Self.inspectSidebarChatButton(el) {
-                        if !winSidebarChats.contains(where: { $0.title == chat.title }) { winSidebarChats.append(chat) }
+                        if !Self.contains(winSidebarChats, chat) { winSidebarChats.append(chat) }
                         if chat.generating || chat.waiting { r.generating = true }
                     }
                     continue
@@ -436,9 +436,7 @@ final class ClaudeService: ObservableObject {
                 if role == (kAXButtonRole as String) {
                     if inSidebar {
                         if let chat = Self.inspectSidebarChatButton(el) {
-                            if !winSidebarChats.contains(where: { $0.title == chat.title }) {
-                                winSidebarChats.append(chat)
-                            }
+                            if !Self.contains(winSidebarChats, chat) { winSidebarChats.append(chat) }
                             if chat.generating || chat.waiting { r.generating = true }
                         }
                         continue
@@ -518,7 +516,13 @@ final class ClaudeService: ObservableObject {
         let title = cleanChatTitle(foundTitle)
             ?? cleanChatTitle(AX.string(button, kAXTitleAttribute as String))
             ?? "Claude"
-        return DesktopChatState(title: title, generating: status == .running, waiting: status == .waiting, button: button)
+        return DesktopChatState(title: title, generating: status == .running, waiting: status == .waiting, button: button,
+                                url: (AX.attr(button, kAXURLAttribute as String) as? URL)?.absoluteString)
+    }
+
+    /// Derselbe Chat steht oft zweimal in der Seitenleiste (angepinnt und unter „Letzte“) – zwei gleichnamige Chats sind trotzdem zwei.
+    static func contains(_ list: [DesktopChatState], _ chat: DesktopChatState) -> Bool {
+        list.contains { $0.url != nil && chat.url != nil ? $0.url == chat.url : $0.title == chat.title }
     }
 
     /// Fenster & App der zuletzt gezeigten Anfrage (für „Zum Chat“ und den Mausklick-Ersatz)

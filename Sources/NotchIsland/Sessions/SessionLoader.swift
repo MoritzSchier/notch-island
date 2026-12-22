@@ -57,7 +57,7 @@ enum SessionLoader {
     /// Programmatic SDK runs never show up.
     static func load(
         directory: URL,
-        registry: [String: RegistryEntry] = [:],
+        registry readRegistry: @autoclosure () -> [String: RegistryEntry] = [:],
         now: Date = Date(),
         pruneStaleFiles: Bool = true,
         isAlive: (Int) -> Bool = processIsAlive
@@ -69,6 +69,9 @@ enum SessionLoader {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )) ?? []
+        // Erst die Dateien auflisten, dann das Register lesen: Eine Session, die genau dazwischen startet, steht sonst
+        // schon im Ordner, aber noch nicht im Register – und würde als beendet gelöscht.
+        let registry = readRegistry()
 
         var states: [String: ClaudeSession] = [:]
 

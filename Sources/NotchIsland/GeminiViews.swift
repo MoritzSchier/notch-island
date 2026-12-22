@@ -28,7 +28,7 @@ struct GeminiTabView: View {
                 TaskHeroCard(task: t, accent: .gemini, fallback: sourceText(t)) { openTask(t) }
             }
             if !items.isEmpty {
-                AgentList(items: items, accent: .gemini) { sessions.acknowledgeAll() }
+                AgentList(items: items, accent: .gemini) { sessions.acknowledgeAll(); gemini.markSeen() }
             } else if gemini.current == nil {
                 AgentIdleCard(ready: tr("Antigravity & Gemini sind bereit"),
                               hint: tr("Zeigt alle laufenden Antigravity-, Gemini-CLI- und Gemini-App-Sitzungen."),
@@ -49,6 +49,8 @@ struct GeminiTabView: View {
         guard let t = GeminiService.shared.current else { return nil }
         return !t.steps.isEmpty || t.progress != nil || t.source == .mcp || itemCount == 0 ? t : nil
     }
+
+    static var activeStatuses: [SessionStatus] { items().map(\.status).filter { $0 != .ready } }
 
     static func items() -> [AgentItem] {
         let store = GeminiSessionStore.shared, gemini = GeminiService.shared, claude = ClaudeService.shared

@@ -18,9 +18,16 @@ struct DesktopSession: Identifiable, Equatable {
     var chatButton: AXUIElement? = nil
     /// Seit wann der Chat nicht mehr als „läuft“ zu sehen ist (kurze Pausen zwischen Werkzeugschritten zählen nicht als fertig)
     var missingSince: Date? = nil
+    /// Adresse des Chats – unterscheidet zwei Chats mit gleichem Namen
+    var url: String? = nil
+    /// Fertige Antwort schon angesehen
+    var seen = false
+
+    /// Wie bei Claude Code: fertig bleibt 5 Minuten grün, danach (oder nach dem Ansehen) ruht der Eintrag
+    func isResting(now: Date = Date()) -> Bool { state == .done && (seen || now.timeIntervalSince(updatedAt) > 300) }
 
     static func == (a: DesktopSession, b: DesktopSession) -> Bool {
-        a.id == b.id && a.state == b.state && a.activity == b.activity && a.name == b.name && a.updatedAt == b.updatedAt
+        a.id == b.id && a.state == b.state && a.activity == b.activity && a.name == b.name && a.updatedAt == b.updatedAt && a.seen == b.seen
     }
 }
 
@@ -33,6 +40,7 @@ extension ClaudeService {
             .sorted { ($0.state.rawValue, -$0.updatedAt.timeIntervalSince1970) < ($1.state.rawValue, -$1.updatedAt.timeIntervalSince1970) }
     }
 
+    /// Nur App-Chats. Was die Insel anzeigt, zählt `ClaudeTabView.activeStatuses` (App-Chats und Claude Code zusammen).
     var activeSessionCount: Int { desktopSessions.filter { $0.state != .done }.count }
 
     // MARK: Claude Desktop (Fenster)
@@ -42,6 +50,7 @@ extension ClaudeService {
         let generating: Bool
         let waiting: Bool
         let button: AXUIElement?
+        var url: String? = nil
     }
 
     struct DesktopWindowState {
@@ -61,15 +70,21 @@ extension ClaudeService {
     static func mergeSessions(_ list: inout [DesktopSession], windows: [DesktopWindowState], app: String, prefix: String,
                               complete: Bool, now: Date = Date()) -> [DesktopSession] {
         var active = Set<String>()
-        func record(_ rawName: String, waiting: Bool, window: AXUIElement, button: AXUIElement?) {
+        func record(_ rawName: String, waiting: Bool, window: AXUIElement, button: AXUIElement?, url: String? = nil) {
             let name = rawName.isEmpty ? app : rawName
-            let id = prefix + name
+            // Derselbe Chat? Die Adresse entscheidet; ohne Adresse (Hauptfenster) der Name
+            let known = list.first { url != nil && $0.url == url } ?? list.first { $0.name == name && ($0.url == nil || url == nil) }
+            let base = prefix + name
+            let id = known?.id ?? (list.contains { $0.id == base } ? base + "#" + (url ?? "") : base)
             // Derselbe Chat in zwei Fenstern: „wartet“ gewinnt
             if active.contains(id), !waiting { return }
             active.insert(id)
             let state: DesktopSession.State = waiting ? .waiting : .running
-            var s = list.first { $0.id == id } ?? DesktopSession(id: id, name: name, state: state, startedAt: now, updatedAt: now)
+            var s = known ?? DesktopSession(id: id, name: name, state: state, startedAt: now, updatedAt: now)
             if s.state == .done { s.startedAt = now }
+            s.seen = false
+            s.name = name
+            if let url { s.url = url }
             if s.state != state { s.state = state; s.updatedAt = now }
             s.activity = waiting ? tr("Wartet auf deine Antwort") : tr("Schreibt eine Antwort …")
             s.window = window
@@ -79,7 +94,7 @@ extension ClaudeService {
         }
         for w in windows {
             for chat in w.sidebarChats where chat.generating || chat.waiting {
-                record(chat.title, waiting: chat.waiting, window: w.window, button: chat.button)
+                record(chat.title, waiting: chat.waiting, window: w.window, button: chat.button, url: chat.url)
             }
             let inSidebar = w.sidebarChats.contains { $0.title.caseInsensitiveCompare(w.title) == .orderedSame }
             let running = w.sidebarChats.isEmpty ? w.generating : w.mainGenerating
@@ -102,6 +117,13 @@ extension ClaudeService {
         return finished
     }
 
+    /// Fertige Chats als angesehen markieren (alle oder einen)
+    func markSeen(_ id: String? = nil) {
+        for i in desktopSessions.indices where desktopSessions[i].state == .done && !desktopSessions[i].seen && (id == nil || desktopSessions[i].id == id) {
+            desktopSessions[i].seen = true
+        }
+    }
+
     func updateDesktopSessions(_ wins: [DesktopWindowState], complete: Bool) {
         var list = desktopSessions
         let finished = Self.mergeSessions(&list, windows: wins, app: "Claude", prefix: "desktop:", complete: complete)
@@ -118,6 +140,7 @@ extension ClaudeService {
 
     /// Zur Sitzung springen: Claude-Fenster nach vorn holen und ggf. den laufenden Hintergrund-Chat öffnen
     func focus(_ s: DesktopSession) {
+        markSeen(s.id)
         if let w = s.window {
             AXUIElementPerformAction(w, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)

@@ -330,6 +330,12 @@ final class GeminiService: ObservableObject {
             .sorted { ($0.state.rawValue, -$0.updatedAt.timeIntervalSince1970) < ($1.state.rawValue, -$1.updatedAt.timeIntervalSince1970) }
     }
 
+    func markSeen(_ id: String? = nil) {
+        for i in desktopSessions.indices where desktopSessions[i].state == .done && !desktopSessions[i].seen && (id == nil || desktopSessions[i].id == id) {
+            desktopSessions[i].seen = true
+        }
+    }
+
     var activeSessionCount: Int { desktopSessions.filter { $0.state != .done }.count }
 
     static let stopWords = ["stop response", "stop generating", "cancel response", "antwort stoppen",
@@ -641,6 +647,7 @@ final class GeminiService: ObservableObject {
     }
 
     func focus(_ s: DesktopSession) {
+        markSeen(s.id)
         if let w = s.window {
             AXUIElementPerformAction(w, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)

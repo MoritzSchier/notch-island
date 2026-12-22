@@ -26,7 +26,7 @@ struct ClaudeTabView: View {
                 TaskHeroCard(task: t, accent: .claude, fallback: sourceText(t)) { openTask(t) }
             }
             if !items.isEmpty {
-                AgentList(items: items, accent: .claude) { sessions.acknowledgeAll() }
+                AgentList(items: items, accent: .claude) { sessions.acknowledgeAll(); claude.markSeen() }
             } else if claude.current == nil {
                 AgentIdleCard(ready: tr("Claude ist bereit"),
                               hint: tr("Gib Claude einen Auftrag – hier siehst du dann, was läuft und wer auf dich wartet."),
@@ -49,6 +49,9 @@ struct ClaudeTabView: View {
         return !t.steps.isEmpty || t.progress != nil || t.source == .mcp || itemCount == 0 ? t : nil
     }
 
+    /// Ein Status je Sitzung, in der etwas passiert – aus derselben Liste wie im Tab, damit die kleine Insel dasselbe zählt.
+    static var activeStatuses: [SessionStatus] { items().map(\.status).filter { $0 != .ready } }
+
     static func items() -> [AgentItem] {
         merge(code: SessionStore.shared.sessions, desktop: ClaudeService.shared.visibleSessions)
     }
@@ -56,11 +59,11 @@ struct ClaudeTabView: View {
     /// Claude-Code-Sitzungen, die in der Claude-App laufen, tauchen auch in deren Seitenleiste auf → zu einem Eintrag zusammenfassen.
     static func merge(code: [ClaudeSession], desktop: [DesktopSession]) -> [AgentItem] {
         let store = SessionStore.shared, claude = ClaudeService.shared
-        var rest: [String: DesktopSession] = [:]
-        for d in desktop where rest[AgentItem.key(d.name)] == nil { rest[AgentItem.key(d.name)] = d }
+        var rest = desktop
 
         var out: [AgentItem] = code.map { s in
-            let twin = s.entrypoint == "cli" ? nil : rest.removeValue(forKey: AgentItem.key(s.displayName))
+            let index = s.entrypoint == "cli" ? nil : rest.firstIndex { AgentItem.key($0.name) == AgentItem.key(s.displayName) }
+            let twin = index.map { rest.remove(at: $0) }
             var status = store.displayStatus(s)
             // Die App zeigt den Chat als laufend/wartend, der Hook hat es noch nicht gemeldet
             if twin?.state == .waiting { status = .blocked }
@@ -88,16 +91,19 @@ struct ClaudeTabView: View {
                     }),
                 ])
         }
-        // „Claude“ ohne Titel ist nur das Fenster selbst – interessiert nicht, sobald es benannte Sitzungen gibt
-        let named = !out.isEmpty || rest.count > 1
-        out += rest.values.filter { !(named && $0.name == "Claude") }.map { item(desktop: $0) { claude.focus($0) } }
+        // „Claude“ ohne Titel ist meist nur das Fenster einer Sitzung, die schon in der Liste steht. Läuft sonst nichts,
+        // ist es ein neuer Chat ohne Namen und zählt.
+        let blank = rest.filter { $0.name == "Claude" }
+        out += rest.filter { $0.name != "Claude" }.map { item(desktop: $0) { claude.focus($0) } }
+        let othersActive = out.contains { $0.status == .working || $0.status == .blocked }
+        out += blank.filter { out.isEmpty || ($0.state != .done && !othersActive) }.map { item(desktop: $0) { claude.focus($0) } }
         return AgentItem.sorted(out)
     }
 
     static func item(desktop d: DesktopSession, focus: @escaping (DesktopSession) -> Void) -> AgentItem {
-        let status: SessionStatus = d.state == .waiting ? .blocked : (d.state == .running ? .working : .done)
+        let status: SessionStatus = d.state == .waiting ? .blocked : (d.state == .running ? .working : (d.isResting() ? .ready : .done))
         return AgentItem(id: d.id, name: d.name, status: status,
-                         statusText: status == .blocked ? tr("Wartet auf dich") : (status == .working ? tr("Schreibt …") : tr("Fertig")),
+                         statusText: status == .blocked ? tr("Wartet auf dich") : (status == .working ? tr("Schreibt …") : (status == .done ? tr("Fertig") : tr("Bereit"))),
                          detail: tr("Chat"),
                          runningSince: d.state == .done ? nil : d.startedAt,
                          timeText: d.state == .done ? tr("vor \(formatRuntime(Date().timeIntervalSince(d.updatedAt)))") : nil,
