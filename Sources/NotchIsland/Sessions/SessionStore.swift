@@ -91,6 +91,7 @@ final class SessionStore: ObservableObject {
             lastDisplaySnapshot = snapshot
             objectWillChange.send()
         }
+        if self === Self.shared { ClaudeService.shared.updateCodeWaiting(sorted, now: now) }
     }
 
     /// What the dot shows: an acknowledged finished turn falls back to grey.
@@ -146,12 +147,21 @@ final class DirectoryWatcher {
 /// StopFailure/SubagentStart), ohne dass man „Mit Claude Code verbinden“ erneut klicken muss.
 /// Läuft nur, wenn Notch Island schon eingetragen ist – sonst wird nichts angefasst.
 enum ClaudeHookMigration {
+    /// Bis 2.0 gab der Hook eine Freigabe nach 10 Minuten auf – danach fehlte sie in der Insel.
+    static func permissionTimeoutIsOld(_ raw: String) -> Bool {
+        guard let cfg = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              let groups = (cfg["hooks"] as? [String: Any])?["PermissionRequest"] as? [[String: Any]] else { return false }
+        return groups.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }.contains {
+            ($0["command"] as? String ?? "").contains("notch-mcp --hook permission") && (($0["timeout"] as? NSNumber)?.intValue ?? 0) <= 600
+        }
+    }
+
     static func runIfNeeded() {
         DispatchQueue.global(qos: .utility).async {
             let settings = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
             guard let raw = try? String(contentsOf: settings, encoding: .utf8),
                   raw.contains("notch-mcp"), raw.contains("--hook session"),
-                  !raw.contains("\"StopFailure\"") || !raw.contains("\"SubagentStart\"")
+                  !raw.contains("\"StopFailure\"") || !raw.contains("\"SubagentStart\"") || permissionTimeoutIsOld(raw)
             else { return }
             let exe = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/notch-mcp")
             guard FileManager.default.isExecutableFile(atPath: exe.path) else { return }

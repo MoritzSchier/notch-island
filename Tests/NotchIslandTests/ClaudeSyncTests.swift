@@ -761,6 +761,10 @@ final class ClaudeSyncTests: XCTestCase {
         XCTAssertEqual(ClaudeService.sidebarStatus(from: "Wartet"), .waiting)
         XCTAssertEqual(ClaudeService.sidebarStatus(from: "Blockiert"), .waiting)
         XCTAssertEqual(ClaudeService.sidebarStatus(from: "Needs input"), .waiting)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Warte auf Antwort"), .waiting, "Exact badge of the German Claude app")
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Berechtigungen erforderlich"), .waiting)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Benötigt Eingabe"), .waiting)
+        XCTAssertEqual(ClaudeService.sidebarStatus(from: "Needs permissions"), .waiting)
         // Must NOT false-positive on finished/ready/connection badges
         XCTAssertNil(ClaudeService.sidebarStatus(from: "Fertig"))
         XCTAssertNil(ClaudeService.sidebarStatus(from: "Abgeschlossen"))

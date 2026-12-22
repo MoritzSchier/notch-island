@@ -50,6 +50,8 @@ extension ClaudeService {
         let generating: Bool
         let waiting: Bool
         var mainGenerating: Bool = false
+        /// Im Fenster steht eine lesbare Erlaubnis oder Rückfrage
+        var hasPrompt: Bool = false
         var sidebarChats: [DesktopChatState] = []
     }
 

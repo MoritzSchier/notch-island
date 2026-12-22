@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             RemindersService.shared.start()
             Updater.shared.start()
             TimerService.shared.restore()
-            HookChannel.cleanup()
+            HookChannel.restore()
             _ = ShelfStore.shared
             DevBridge.log("Dienste gestartet")
             IslandModel.shared.bind()

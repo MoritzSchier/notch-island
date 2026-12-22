@@ -287,6 +287,26 @@ enum DevBridge {
                 try? txt.write(to: dir.appendingPathComponent("nctree.txt"), atomically: true, encoding: .utf8)
                 log("nctree.txt geschrieben (\(txt.count) Zeichen)")
             }
+        case "waitnote": ClaudeService.shared.receivedNote(title: parts.dropFirst().joined(separator: " "), body: "Claude benötigt deine Eingabe, um fortzufahren")
+        case "waitstate":
+            let c = ClaudeService.shared
+            log("wartet: chats=\(c.waiting.chats.count) mitteilungen=\(c.waiting.notes.count) code=\(c.waiting.code.count) anfrage=\(c.permission.map { $0.waiting ? "platzhalter" : "lesbar" } ?? "keine") laufend=\(c.desktopSessions.filter { $0.state != .done }.count)")
+        case "chattest":
+            // chattest – öffnet einen anderen Chat der Seitenleiste im Hintergrund und nach 3 s wieder den vorigen
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Const.claudeBundle).first,
+                  AppInfo.frontmost != Const.claudeBundle else { log("chattest: Claude läuft nicht oder ist vorn"); break }
+            let root = AXUIElementCreateApplication(app.processIdentifier)
+            func web() -> String { firstElement(root) { AX.string($0, kAXRoleAttribute as String) == "AXWebArea" && ClaudeService.cleanChatTitle(AX.string($0, kAXTitleAttribute as String)) != nil }
+                .flatMap { ClaudeService.cleanChatTitle(AX.string($0, kAXTitleAttribute as String)) } ?? "" }
+            let before = web()
+            func link(_ match: @escaping (String) -> Bool) -> AXUIElement? { firstElement(root) { AX.string($0, kAXRoleAttribute as String) == "AXLink" && match(AX.string($0, kAXTitleAttribute as String) ?? "") } }
+            guard let back = link({ !before.isEmpty && $0.hasPrefix(before) }), let other = link({ $0 == parts.dropFirst().joined(separator: " ") }) else { log("chattest: Chat nicht gefunden"); break }
+            let r = AXUIElementPerformAction(other, kAXPressAction as CFString)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                log("chattest: gedrückt=\(r == .success) gewechselt=\(web() != before) Claude vorn=\(AppInfo.frontmost == Const.claudeBundle)")
+                _ = AXUIElementPerformAction(back, kAXPressAction as CFString)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { log("chattest: zurück=\(web() == before)") }
+            }
         case "question": ClaudeService.shared.demoQuestion()
         case "mb": log("Menüleiste:\n" + MenuBarManager.shared.describe())
         case "mbexpand": MenuBarManager.shared.setExpanded(parts.count < 2 || parts[1] != "0")
@@ -299,6 +319,16 @@ enum DevBridge {
         case "quit": NSApp.terminate(nil)
         default: break
         }
+    }
+
+    private static func firstElement(_ root: AXUIElement, where match: (AXUIElement) -> Bool) -> AXUIElement? {
+        var stack = [root], n = 0
+        while let el = stack.popLast(), n < 4000 {
+            n += 1
+            if match(el) { return el }
+            stack.append(contentsOf: AX.children(el).reversed())
+        }
+        return nil
     }
 
     static func snapshot(name: String) {

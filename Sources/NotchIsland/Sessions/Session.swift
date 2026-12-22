@@ -53,6 +53,8 @@ struct ClaudeSession: Codable, Sendable, Identifiable, Equatable {
     var message: String?
     var startedAt: Date
     var updatedAt: Date
+    /// `blocked` because the user has to answer something (not because of an API error).
+    var needsAnswer: Bool?
     /// Number of subagents still running. A finished main turn with open
     /// subagents stays yellow.
     var subagents: Int?

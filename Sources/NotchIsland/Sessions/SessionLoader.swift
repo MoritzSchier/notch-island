@@ -128,6 +128,7 @@ enum SessionLoader {
                 title: entry.name
             )
             s.entrypoint = entry.entrypoint
+            s.needsAnswer = initialStatus == .blocked
             sessions.append(s)
         }
 
@@ -147,6 +148,7 @@ enum SessionLoader {
             // Terminal itself is waiting for approval/input (e.g. ExitPlanMode or handed back to terminal).
             if regDate == nil || regDate! >= s.updatedAt.addingTimeInterval(-1.0) {
                 s.status = .blocked
+                s.needsAnswer = true
                 if s.message == nil || s.message?.isEmpty == true {
                     s.message = waitingMessage(for: entry.waitingFor)
                 }

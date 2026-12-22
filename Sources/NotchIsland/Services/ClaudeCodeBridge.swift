@@ -41,7 +41,10 @@ extension ClaudeService {
               let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let provider = AIProvider(rawValue: (d["provider"] as? String ?? "claude").lowercased()) ?? .claude
         let sessionId = d["sessionId"] as? String ?? ""
-        let handback = (d["handbackLabel"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ""
+        var handback = (d["handbackLabel"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ""
+        // Session in der Claude-App: Dort gibt es kein Terminal, zurück geht es in den Chat
+        if handback.isEmpty, provider == .claude,
+           SessionStore.shared.sessions.first(where: { $0.sessionId == sessionId })?.entrypoint == "claude-desktop" { handback = "In Claude" }
         let source = Self.sessionLabel(provider: provider, sessionId: sessionId, cwd: d["cwd"] as? String ?? "", handback: handback)
         var req = CodeRequest(id: id, kind: kind, provider: provider, sessionId: sessionId, source: source, handbackLabel: handback)
 
@@ -76,14 +79,13 @@ extension ClaudeService {
             guard let self, self.codeRequests[id] != nil else { t.invalidate(); return }
             if !HookChannel.isAlive(id) { t.invalidate(); self.dropExternal(id) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak self] in self?.dropExternal(id) }
         refreshPromptQueue()
     }
 
     // MARK: Darstellung
 
     func prompt(for r: CodeRequest) -> PermissionPrompt {
-        let backText = r.handbackLabel == "In Antigravity" ? tr("In Antigravity") : tr("Im Terminal")
+        let backText = r.handbackLabel == "In Antigravity" ? tr("In Antigravity") : r.handbackLabel == "In Claude" ? tr("Im Chat") : tr("Im Terminal")
         switch r.kind {
         case .permission:
             var options: [PermissionPrompt.Option] = [.init(id: 0, label: tr("Ablehnen"), role: .deny),
@@ -217,6 +219,12 @@ extension ClaudeService {
     }
 
     func focusHookOwner(_ r: CodeRequest) {
+        // Ans Terminal zurückgegeben: dieselbe Frage nicht gleich noch einmal melden
+        waiting.snoozeCode(r.sessionId)
+        if r.handbackLabel == "In Claude" {
+            if let s = desktopSessions.first(where: { WaitingTracker.same($0.name, r.source) }) { focus(s) } else { AppInfo.activate(Const.claudeBundle) }
+            return
+        }
         if r.provider == .gemini {
             if let s = GeminiSessionStore.shared.sessions.first(where: { $0.sessionId == r.sessionId }) {
                 GeminiSessionStore.shared.focusSession(s)

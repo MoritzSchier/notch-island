@@ -19,7 +19,7 @@ struct PermissionPrompt: Equatable {
     let key: String
     let title: String
     let detail: String
-    let options: [Option]
+    var options: [Option]
     /// Bei Rückfragen: Seite x von y (mehrere Fragen nacheinander)
     var progress: String = ""
     /// Mehrfachauswahl: Optionen umschalten, dann „Weiter/Absenden“
@@ -30,6 +30,8 @@ struct PermissionPrompt: Equatable {
     var source = ""
     /// Eigene Antwort per Textfeld möglich
     var allowsText = false
+    /// Platzhalter: Es wartet etwas, der Inhalt ist aber noch nicht lesbar (siehe `WaitingRequest`)
+    var waiting = false
 }
 
 enum PermissionScanner {
@@ -80,6 +82,33 @@ enum PermissionScanner {
         return out
     }
 
+    /// Der Satz über den Knöpfen kommt oft in Stücken an („Claude möchte“ · „Bash“ · „verwenden“) – wieder zusammensetzen.
+    static func headline(_ texts: [String], dialogName: String?) -> (title: String, rest: [String]) {
+        if let d = dialogName { return (String(d.prefix(140)), texts.filter { !d.contains($0) }) }
+        guard var title = texts.first else { return (tr("Claude braucht deine Erlaubnis"), []) }
+        var used = 1
+        while used < min(texts.count, 5), title.count < 45, !(title.last.map { ".?!…".contains($0) } ?? false) {
+            title += " " + texts[used]
+            used += 1
+        }
+        return (String(title.prefix(140)), Array(texts.dropFirst(used)))
+    }
+
+    /// Beschriftung des Dialogs selbst, falls Claude eine vergibt
+    private static func dialogName(_ container: AXUIElement) -> String? {
+        var el = container
+        for _ in 0..<4 {
+            let sub = AX.string(el, kAXSubroleAttribute as String) ?? ""
+            if ["AXApplicationAlertDialog", "AXApplicationDialog", "AXApplicationGroup"].contains(sub) {
+                let l = label(of: el).trimmingCharacters(in: .whitespacesAndNewlines)
+                if l.count > 10 { return l }
+            }
+            guard let p = AX.attr(el, kAXParentAttribute as String), CFGetTypeID(p) == AXUIElementGetTypeID() else { return nil }
+            el = p as! AXUIElement   // Typ oben geprüft
+        }
+        return nil
+    }
+
     /// Aus gefundenen Erlauben/Ablehnen-Knöpfen den gemeinsamen Dialog-Bereich bestimmen.
     static func build(from candidates: [AXUIElement]) -> Found? {
         guard let seed = candidates.first(where: { role(for: label(of: $0)) != .deny }) else { return nil }
@@ -116,8 +145,8 @@ enum PermissionScanner {
                 let options = unique.enumerated().map { PermissionPrompt.Option(id: $0.offset, label: $0.element.1, role: $0.element.2) }
                 let labels = Set(unique.map { $0.1 })
                 let info = texts.filter { !labels.contains($0) }
-                let title = info.first.map { String($0.prefix(90)) } ?? tr("Claude braucht deine Erlaubnis")
-                let detail = info.dropFirst().prefix(3).joined(separator: " · ")
+                let (title, rest) = headline(info, dialogName: dialogName(container))
+                let detail = rest.prefix(3).joined(separator: " · ")
                 let key = options.map(\.label).joined(separator: "|") + "|" + String(title.prefix(60))
                 return Found(prompt: PermissionPrompt(key: key, title: title, detail: String(detail.prefix(180)), options: options),
                              elements: unique.map { $0.0 })
@@ -219,6 +248,10 @@ extension ClaudeService {
     /// Antwort aus der Notch → passenden Knopf in Claude drücken.
     func respond(_ option: PermissionPrompt.Option) {
         guard let p = permission else { return }
+        if p.waiting {
+            respondWaiting(p, option)
+            return
+        }
         if p.key.hasPrefix("ext|") {
             respondCode(p, option)
             return
@@ -228,11 +261,7 @@ extension ClaudeService {
             if option.id < permissionElements.count {
                 _ = AXUIElementPerformAction(permissionElements[option.id], kAXPressAction as CFString)
                 var np = p
-                if let i = np.options.firstIndex(where: { $0.id == option.id }) {
-                    var o = np.options[i]; o.checked.toggle()
-                    var opts = np.options; opts[i] = o
-                    np = PermissionPrompt(provider: np.provider, kind: np.kind, key: np.key, title: np.title, detail: np.detail, options: opts, progress: np.progress, multi: true)
-                }
+                if let i = np.options.firstIndex(where: { $0.id == option.id }) { np.options[i].checked.toggle() }
                 permission = np
                 haptic()
             }
@@ -242,6 +271,7 @@ extension ClaudeService {
         answeredKey = p.key
         answeredAt = Date()
         answeredLabel = option.label
+        waiting.answered(title: p.source)
         retried = false
         permission = nil
         DevBridge.log("Antwort: \(option.label)")
@@ -292,6 +322,10 @@ extension ClaudeService {
     }
 
     func openClaudeForPermission() {
+        if let p = permission, p.waiting {
+            openWaiting(p.key, inIsland: false)
+            return
+        }
         if let p = permission, p.key.hasPrefix("ext|") {
             // Hook-Anfrage: zurück ans Terminal bzw. an Antigravity
             let back = p.options.first { $0.role == .other && p.kind == .permission }
@@ -325,8 +359,7 @@ extension ClaudeService {
             }
             list.remove(at: i)
         }
-        let ext = externalPrompts.map { PermissionScanner.Found(prompt: $0, elements: []) }
-        let all = list + ext
+        let all = withWaiting(list)
         if queueCount != all.count { queueCount = all.count }
         guard !all.isEmpty else {
             if permission != nil { permission = nil }
@@ -334,18 +367,31 @@ extension ClaudeService {
             return
         }
         // Die gerade gezeigte Anfrage bleibt stehen, solange es sie noch gibt
-        let pick = all.first(where: { $0.prompt.key == permission?.key }) ?? all[0]
+        // (außer die im Hintergrund geholte Anfrage ist da: dann genau diese)
+        let fetched = fetching.flatMap { f in all.first { !$0.prompt.waiting && WaitingTracker.same($0.prompt.source, f.title) } }
+        if fetched != nil { fetching = nil }
+        let pick = fetched ?? all.first(where: { $0.prompt.key == permission?.key }) ?? all[0]
         permissionElements = pick.elements
         lastPromptAt = Date()
         if let w = pick.window { attentionWindow = w; attentionBundleID = pick.bundleID }
+        if pick.prompt.waiting, permission?.key == pick.prompt.key {
+            if permission != pick.prompt { permission = pick.prompt }
+            return
+        }
         if permission?.key != pick.prompt.key {
             permission = pick.prompt
-            DevBridge.log("\(pick.prompt.kind == .question ? "Rückfrage" : "Erlaubnis") erkannt (\(all.count) offen): \(pick.prompt.title) · Optionen: \(pick.prompt.options.map(\.label))")
-            NSSound(named: "Funk")?.play()
+            DevBridge.log("\(pick.prompt.waiting ? "Wartender Chat" : pick.prompt.kind == .question ? "Rückfrage" : "Erlaubnis") erkannt (\(all.count) offen)")   // nie den Inhalt protokollieren
+            if fetched == nil { NSSound(named: "Funk")?.play() }
             haptic()
         } else if pick.prompt.multi == false, permission != pick.prompt, pick.prompt.kind == .question {
             permission = pick.prompt
         }
+    }
+
+    /// Lesbare Anfragen zuerst, dann die Hook-Anfragen, dann Chats, von denen nur bekannt ist, dass sie warten.
+    private func withWaiting(_ readable: [PermissionScanner.Found]) -> [PermissionScanner.Found] {
+        let known = readable + externalPrompts.map { PermissionScanner.Found(prompt: $0, elements: []) }
+        return known + waitingPrompts(covered: known.map(\.prompt.source).filter { !$0.isEmpty })
     }
 
     // MARK: Hook-Warteschlange
@@ -358,8 +404,7 @@ extension ClaudeService {
 
     /// Zwischen mehreren gleichzeitig offenen Anfragen wechseln (Klick auf „x offen“).
     func cyclePrompt() {
-        let ext = externalPrompts.map { PermissionScanner.Found(prompt: $0, elements: []) }
-        let all = lastAXPrompts + GeminiService.shared.lastAXPrompts + ext
+        let all = withWaiting(lastAXPrompts + GeminiService.shared.lastAXPrompts)
         guard all.count > 1 else { return }
         let idx = all.firstIndex(where: { $0.prompt.key == permission?.key }) ?? 0
         let next = all[(idx + 1) % all.count]
@@ -426,15 +471,32 @@ enum HookChannel {
         return kill(pid, 0) == 0
     }
 
-    /// Alte Reste (abgestürzte Hooks) aufräumen
-    static func cleanup() {
-        let fm = FileManager.default
-        for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-            let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            if Date().timeIntervalSince(m) > 900 { try? fm.removeItem(at: f) }
-        }
+    /// Läuft dieser Prozess und ist er wirklich unser Helfer (Prozessnummern werden wiederverwendet)?
+    static func isHelperRunning(_ pid: Int32) -> Bool {
+        guard pid > 0, kill(pid, 0) == 0 else { return false }
+        var buf = [CChar](repeating: 0, count: 256)
+        guard proc_name(pid, &buf, UInt32(buf.count)) > 0 else { return false }
+        return String(cString: buf).hasPrefix("notch-mcp")
     }
 
+    /// Nach einem Neustart der Insel: noch wartende Hook-Anfragen wieder aufnehmen, Reste abgestürzter Hooks löschen.
+    static func restore() {
+        let fm = FileManager.default
+        var alive = Set<String>()
+        for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+            let name = f.deletingPathExtension().lastPathComponent
+            guard name.hasPrefix("req-"), let data = try? Data(contentsOf: f),
+                  let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let pid = (d["pid"] as? NSNumber)?.int32Value, isHelperRunning(pid) else { continue }
+            let id = String(name.dropFirst(4))
+            alive.insert(id)
+            ClaudeService.shared.addCodeRequest(id: id, kind: d["kind"] as? String == "question" || d["questions"] != nil ? .question : .permission)
+        }
+        for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if Date().timeIntervalSince(m) > 900, !alive.contains(where: { f.lastPathComponent.contains($0) }) { try? fm.removeItem(at: f) }
+        }
+    }
 }
 
 // MARK: - Ansicht in der Notch
@@ -463,6 +525,7 @@ struct PermissionView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 let headText: String = {
+                                    if p.waiting { return tr("Claude wartet auf dich") }
                                     if isGemini {
                                         return p.kind == .question ? tr("Gemini fragt") : tr("Gemini braucht deine Erlaubnis")
                                     }

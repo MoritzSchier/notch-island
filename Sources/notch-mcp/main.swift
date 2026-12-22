@@ -69,6 +69,10 @@ func post(_ dict: [String: Any]) {
     DistributedNotificationCenter.default().postNotificationName(noteName, object: s, userInfo: nil, deliverImmediately: true)
 }
 
+/// So lange darf eine Freigabe von Claude Code offen bleiben. Der Dialog im Terminal steht währenddessen genauso da.
+/// Rückfragen bleiben bei 10 Minuten: Sie erscheinen im Terminal erst, wenn der Hook sie zurückgibt.
+let permissionWait = 6 * 3600
+
 func err(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
 
 let args = CommandLine.arguments
@@ -122,7 +126,7 @@ if args.contains("--install-claude-code") {
     }
     var hooks = cfg["hooks"] as? [String: Any] ?? [:]
     // (Ereignis, Argument, Timeout, Matcher)
-    var wanted: [(String, String, Int?, String?)] = [("PermissionRequest", "permission", 600, nil),
+    var wanted: [(String, String, Int?, String?)] = [("PermissionRequest", "permission", permissionWait, nil),
                                                      ("PreToolUse", "question", 600, "AskUserQuestion")]
     // Ampel pro Session – außer es läuft schon ein eigener Status-Hook (notch-hook.py), sonst zählt alles doppelt
     let ownStatusHook = (hooks.values.compactMap { $0 as? [[String: Any]] }.joined()).contains { group in
@@ -332,7 +336,7 @@ func readHookInput() -> [String: Any] {
 }
 
 /// Anfrage ablegen, App benachrichtigen, auf Antwortdatei warten. nil = an das Terminal zurückgeben.
-func waitForNotch(kind: String, request: [String: Any]) -> Data? {
+func waitForNotch(kind: String, request: [String: Any], seconds: TimeInterval = 590) -> Data? {
     let id = UUID().uuidString
     // Privater Austauschordner (nur dieser Benutzer); Inhalt der Anfrage nie systemweit verschicken
     try? FileManager.default.createDirectory(at: hookDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -341,6 +345,7 @@ func waitForNotch(kind: String, request: [String: Any]) -> Data? {
     let seenURL = hookDir.appendingPathComponent("seen-\(id)")
     var req = request
     req["pid"] = Int(getpid())
+    req["kind"] = kind
     let provider = (request["provider"] as? String) ?? "claude"
     guard let data = try? JSONSerialization.data(withJSONObject: req) else { return nil }
     FileManager.default.createFile(atPath: reqURL.path, contents: data, attributes: [.posixPermissions: 0o600])
@@ -350,9 +355,11 @@ func waitForNotch(kind: String, request: [String: Any]) -> Data? {
     post(["kind": kind, "id": id, "provider": provider])
     var answer: Data?
     let start = Date()
-    let deadline = start.addingTimeInterval(590)
+    let deadline = start.addingTimeInterval(seconds)
     while answer == nil && Date() < deadline {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        // Nach einer Minute seltener nachsehen – eine Freigabe darf stundenlang offen bleiben
+        RunLoop.current.run(until: Date().addingTimeInterval(Date().timeIntervalSince(start) < 60 ? 0.15 : 0.5))
+        if getppid() == 1 { break }   // Claude Code wurde beendet, niemand wartet mehr auf die Antwort
         if let d = try? Data(contentsOf: ansURL), !d.isEmpty { answer = d; break }
         // App läuft nicht oder hat die Anfrage nicht angenommen → sofort ans Terminal / an die App zurück
         if Date().timeIntervalSince(start) > 3 && !FileManager.default.fileExists(atPath: seenURL.path) { break }
@@ -385,7 +392,7 @@ if args.contains("--hook"), args.contains("permission") {
                               "sessionId": input["session_id"] as? String ?? "",
                               "cwd": input["cwd"] as? String ?? "",
                               "suggestions": suggestions]
-    guard let raw = waitForNotch(kind: "permission", request: req),
+    guard let raw = waitForNotch(kind: "permission", request: req, seconds: TimeInterval(permissionWait - 60)),
           let decision = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
           ["allow", "always", "deny"].contains(decision) else { exit(0) }
     var dec: [String: Any] = ["behavior": decision == "deny" ? "deny" : "allow"]
@@ -433,6 +440,7 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
     var mainStopped = previous["mainStopped"] as? Bool ?? false
     var message = String((input["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
     var prompt = previous["prompt"] as? String
+    var needsAnswer = previous["needsAnswer"] as? Bool ?? false
     let status: String
     switch event {
     case "SessionStart":
@@ -465,6 +473,7 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
             // Nach 60 s Leerlauf schickt Claude auch einen Hinweis – das ist keine Frage, fertig bleibt grün
             let idleNudge = message.lowercased().contains("waiting for your input")
             status = (idleNudge && mainStopped && subagents == 0) ? (previous["status"] as? String ?? "done") : "blocked"
+            if status == "blocked" { needsAnswer = !idleNudge }
         }
     case "SubagentStart":
         subagents += 1; status = "working"
@@ -476,7 +485,7 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
         mainStopped = true; status = subagents == 0 ? "done" : "working"
     case "StopFailure":
         // API-/Rate-Limit-Abbruch: Turn ist vorbei, Session nicht dauerhaft auf „arbeitet“ stehen lassen
-        mainStopped = true; subagents = 0; status = "blocked"
+        mainStopped = true; subagents = 0; status = "blocked"; needsAnswer = false
         if message.isEmpty {
             let errText = (input["error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             message = errText.isEmpty ? "API error" : String(errText.prefix(200))
@@ -498,6 +507,7 @@ if let i = args.firstIndex(of: "--hook"), args.count > i + 1, args[i + 1] == "se
     if status == "blocked" {
         let m = message.isEmpty ? (previous["message"] as? String ?? "") : message
         if !m.isEmpty { record["message"] = m }
+        if needsAnswer { record["needsAnswer"] = true }
     }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     if let data = try? JSONSerialization.data(withJSONObject: record) {

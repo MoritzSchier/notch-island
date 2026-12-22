@@ -11,7 +11,7 @@ The app is available in English and German.
 - **Music and videos** – Spotify, Apple Music and YouTube in Chrome, with cover art and controls
 - **Calls** – WhatsApp, FaceTime, Discord, Zoom, Teams and others, with call timer and mute
 - **Notifications** – sender and the first lines of the message, stacked per app like on iPhone. By default only apps that matter show up (messengers, mail, Slack, Teams, calendar …); you can add others in settings
-- **Claude** – live progress, "reply ready", permission requests and multiple-choice questions you can answer in the notch, plus your usage limit. Works with Claude Desktop and Claude Code. If you run several agents in parallel, the Claude tab shows all sessions at a glance – which one is working, which one is waiting for you – and a click takes you there
+- **Claude** – live progress, "reply ready", permission requests and multiple-choice questions you can answer in the notch, even when the chat is not open, plus your usage limit. Works with Claude Desktop and Claude Code. If you run several agents in parallel, the Claude tab shows all sessions at a glance – which one is working, which one is waiting for you – and a click takes you there
 - **Gemini & Antigravity** – unified Gemini tab that combines Google Antigravity, Gemini CLI and the macOS Gemini app in one view, with live traffic lights per session, tool progress, elevated command approvals and multiple-choice questions right in the notch
 - **Shelf** – drag files onto the notch to keep them, share them, zip them, convert them (PDF, DOCX, JPEG, PNG, MP4, MP3 …) or make them smaller
 - **Timers and stopwatch**, your **next event** with a join button, and due **reminders**. If you have the Semester-Planer app installed, you can pick it as the source instead – lectures, exams and deadlines come straight from there (optional, the calendar stays the default)
@@ -60,7 +60,7 @@ For YouTube in Chrome, also enable *View › Developer › Allow JavaScript from
 - **Claude Desktop** is detected automatically once Accessibility is allowed.
 - **Claude Code**: connect it in the setup assistant or under Settings › Claude. Then:
   - **One traffic light per session**: a dot per running Claude Code session next to the notch (grey ready, yellow working, red waiting for you, green done). Hover or click the dots to open the Claude tab, which lists every session in two columns with its status, current tool, running subagents and latest prompt. Clicking a session brings its terminal to the front.
-  - **Permissions** from all sessions show up in the notch with the session name: Allow, Always allow (saves the rule Claude Code suggests, shown on the card), Deny or "In Terminal".
+  - **Permissions** from all sessions show up in the notch with the session name: Allow, Always allow (saves the rule Claude Code suggests, shown on the card), Deny or "In Terminal". A request stays there for up to six hours and survives a restart of Notch Island.
   - **Questions** (`AskUserQuestion`) can be answered in the notch: options, multiple choice, several questions in a row and a free-text answer.
   - The terminal waits while the notch asks. "In Terminal" hands a request back; if Notch Island isn't running, Claude Code asks in the terminal right away, and after 10 minutes without an answer it falls back to the terminal too.
 - **Usage limit**: easiest without any login: let your Claude Code status line write the limits for the notch. Add this to your status line script (it receives Claude Code's JSON on stdin as `$input`):

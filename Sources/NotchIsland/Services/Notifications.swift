@@ -69,6 +69,8 @@ final class NotificationBannerMonitor {
         // Banner werden mehrfach gelesen, Datenbank-Einträge genau einmal: dort sind zwei gleiche Nachrichten wirklich zwei
         guard unique || seen[key] == nil else { return }
         seen[key] = now
+        // Offene Anfragen von Claude immer übernehmen – auch wenn Claude vorn ist, aber ein anderer Chat offen steht
+        if bundleID?.lowercased() == Const.claudeBundle.lowercased() { ClaudeService.shared.receivedNote(title: rawTitle, body: text) }
         if let id = bundleID, id == Const.bundleID || AppInfo.isVisiblyFrontmost(id) { return }
         if let id = bundleID {
             recentApps[id] = now
