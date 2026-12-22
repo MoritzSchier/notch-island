@@ -19,7 +19,7 @@ struct MenuBarOptionsView: View {
             } else {
                 Section(tr("Aufräumen")) {
                     Toggle(tr("Selten genutzte Symbole ins Notch-Island-Menü"), isOn: $enabled)
-                    Text(tr("Wichtige Symbole bleiben oben rechts, selten genutzte verschwinden in den macOS-Überlauf. Erreichbar sind sie über das Notch-Island-Symbol ganz rechts – so liegt nichts mehr direkt neben der Notch unter der Insel."))
+                    Text(tr("Wichtige Symbole bleiben rechtsbündig oben, selten genutzte verschwinden hinter dem macOS-Pfeil «. Neben der Notch bleibt so Platz für die Insel. Öffnen kannst du sie über den Pfeil oder das Notch-Island-Symbol."))
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button(tr("Jetzt anordnen")) {
@@ -30,10 +30,6 @@ struct MenuBarOptionsView: View {
                         .disabled(mb.busy || !AXIsProcessTrusted())
                         if mb.busy { ProgressView().controlSize(.small) }
                         if let m = message { Text(m).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if mb.pillMode {
-                        Text(tr("Platzhalter: Solange die Insel etwas zeigt, hält eine leere Live-Aktivität neben der Notch den Platz frei – alles Übrige bleibt rechtsbündig, und die Insel muss nicht ausweichen. Im Ruhezustand übernimmt ein unsichtbarer Platzhalter in der Leiste."))
-                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Text(tr("Beim Anordnen bewegt sich der Mauszeiger kurz (Symbole werden mit ⌘ verschoben). Neue Apps später einfach erneut anordnen."))
                         .font(.caption).foregroundStyle(.secondary)

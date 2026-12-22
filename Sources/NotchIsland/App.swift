@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SemesterPlanerPomodoro.shared.start()
             RemindersService.shared.start()
             Updater.shared.start()
+            TimerService.shared.restore()
             HookChannel.cleanup()
             _ = ShelfStore.shared
             DevBridge.log("Dienste gestartet")
@@ -162,8 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.button?.image = NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: MenuBarManager.mainLabel)
             item.button?.image?.isTemplate = true
             statusItem = item
-            MenuBarManager.shared.start(mainItem: item)
-            MenuBarManager.shared.startLimits()
+            MenuBarManager.shared.start()
         }
         let menu = NSMenu()
         menu.delegate = self
@@ -176,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let mb = MenuBarManager.shared
         if mb.enabled {
-            let hidden = mb.snapshot().entries.filter(\.hidden)
+            let hidden = mb.entries.filter(\.hidden)
             if !hidden.isEmpty {
                 let head = NSMenuItem(title: tr("Ausgeblendete Menüleisten-Apps"), action: nil, keyEquivalent: "")
                 head.isEnabled = false
@@ -220,8 +220,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) { rebuildMenu(menu) }
-
-    func applicationWillTerminate(_ notification: Notification) { SpacerPill.endSync() }
 
     @objc private func openIsland() {
         IslandModel.shared.expand()

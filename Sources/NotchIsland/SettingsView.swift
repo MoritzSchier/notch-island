@@ -113,7 +113,7 @@ struct SettingsView: View {
                 }
                 Toggle(tr("Öffnen, wenn die Maus auf die Notch zeigt"), isOn: $hoverToOpen)
                 Picker(tr("Standard-Tab beim Öffnen"), selection: $defaultTab) {
-                    Text("Automatisch (passend zur Aktivität)").tag("auto")
+                    Text(tr("Automatisch (passend zur Aktivität)")).tag("auto")
                     ForEach(IslandTab.allCases.filter { model.isVisible($0) }) { t in Label(t.title, systemImage: t.icon).tag(t.rawValue) }
                 }
                 HStack {
@@ -123,9 +123,9 @@ struct SettingsView: View {
                 }
                 Toggle(tr("Schwarze Notch simulieren (Macs/Monitore ohne Notch)"), isOn: $simulateNotch)
                 Picker(tr("Bildschirm"), selection: $screenMode) {
-                    Text("Folgt der Maus (mehrere Monitore)").tag("mouse")
-                    Text("Immer der Bildschirm mit Notch").tag("notch")
-                    Text("Immer der Hauptbildschirm").tag("main")
+                    Text(tr("Folgt der Maus (mehrere Monitore)")).tag("mouse")
+                    Text(tr("Immer der Bildschirm mit Notch")).tag("notch")
+                    Text(tr("Immer der Hauptbildschirm")).tag("main")
                 }
                 Toggle(tr("Haptisches Feedback (Trackpad)"), isOn: $haptics)
                 Toggle(tr("Bei der Anmeldung starten"), isOn: $launchAtLogin)
@@ -274,12 +274,12 @@ struct SettingsView: View {
                 Text(tr("Damit erscheinen Mitteilungen auch im Fokus-/„Nicht stören“-Modus und wenn eine App keine Banner zeigt. Notch Island in die Liste ziehen (aus ~/Programme) und einschalten. Gelesen wird nur die Mitteilungs-Datenbank."))
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Label("Kalender", systemImage: "calendar")
+                    Label(tr("Kalender"), systemImage: "calendar")
                     Spacer()
                     Button(tr("Zugriff anfragen")) { CalendarService.shared.requestAccess() }
                 }
                 HStack {
-                    Label("Erinnerungen", systemImage: "checklist")
+                    Label(tr("Erinnerungen"), systemImage: "checklist")
                     Spacer()
                     Button(tr("Zugriff anfragen")) { RemindersService.shared.requestAccess() }
                 }
@@ -302,7 +302,7 @@ struct SettingsView: View {
                     Spacer()
                     switch updater.state {
                     case .checking: ProgressView().controlSize(.small)
-                    case .upToDate: Label("Aktuell", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .upToDate: Label(tr("Aktuell"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     case .available(let r): Text(tr("Neu: \(r.version)")).foregroundStyle(.blue).bold()
                     case .downloading, .installing: Text(tr("Wird installiert …"))
                     case .failed(let e): Text(e).foregroundStyle(.orange).lineLimit(1)

@@ -424,7 +424,7 @@ final class GeminiAndTabsTests: XCTestCase {
         )
         XCTAssertEqual(blockedGemini, [.geminiSessions, .claude])
 
-        // 5) Both actively working -> frontmost app takes primary slot while the other stays for SecondaryBubble
+        // 5) Both actively working -> frontmost app takes primary slot while the other stays as the second icon
         let bothWorkingAgyFront = IslandModel.prioritizeAIActivities(
             claudeStandaloneActive: true,
             claudeStandaloneWaiting: false,

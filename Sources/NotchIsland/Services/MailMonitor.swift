@@ -64,7 +64,7 @@ final class MailMonitor {
                 for r in rows.sorted(by: { $0.row < $1.row }) where r.row > self.lastRow {
                     self.lastRow = r.row
                     guard r.isNew else { continue }
-                    DevBridge.log("Neue Mail: \(r.sender) · \(r.subject)")
+                    DevBridge.log("Neue Mail")
                     NotificationBannerMonitor.shared.deliver(bundleID: Self.mailBundle, title: r.sender,
                                                               subtitle: r.subject.isEmpty ? nil : r.subject,
                                                               body: r.summary, element: nil)

@@ -62,12 +62,6 @@ final class GeminiUsage: ObservableObject {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/notch/usage.json")
     }
 
-    /// Erwartete zusätzliche Höhe im Gemini-Tab, damit die Insel exakt passt.
-    var stripHeight: CGFloat {
-        if state == .ok && !windows.isEmpty { return 94 }
-        return 52
-    }
-
     func windows(for group: ModelGroup) -> [Window] {
         windows.filter { $0.group == group }
     }
@@ -404,12 +398,10 @@ struct GeminiUsageStrip: View {
             switch usage.state {
             case .ok where !usage.windows.isEmpty:
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                    HStack(alignment: .center, spacing: 12) {
-                        groupColumn(.gemini, now: ctx.date)
-                        Rectangle()
-                            .fill(Color.white.opacity(0.08))
-                            .frame(width: 1, height: 52)
-                        groupColumn(.claude, now: ctx.date)
+                    HStack(alignment: .center, spacing: 14) {
+                        group(.gemini, now: ctx.date)
+                        Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14)
+                        group(.claude, now: ctx.date)
                         Button { usage.refresh(force: true) } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -490,53 +482,25 @@ struct GeminiUsageStrip: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.cardFill))
         .onAppear { GeminiUsage.shared.refreshIfNeeded() }
     }
 
-    private func groupColumn(_ group: GeminiUsage.ModelGroup, now: Date) -> some View {
+    /// Eine Modellgruppe in einer Zeile: Logo, dann 5-Stunden- und Wochenlimit
+    @ViewBuilder private func group(_ group: GeminiUsage.ModelGroup, now: Date) -> some View {
         let items = usage.windows(for: group)
-        let accent: Color = group == .gemini ? .gemini : .claude
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Circle().fill(accent).frame(width: 6, height: 6)
-                Text(group.title)
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.9))
-                    .lineLimit(1)
+        HStack(spacing: 10) {
+            Group {
+                if group == .gemini { GeminiMark(size: 11) } else { ClaudeMark(size: 11) }
             }
+            .help(group.title)
             if items.isEmpty {
-                Text(tr("Keine Daten"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dim)
-            } else {
-                HStack(spacing: 12) {
-                    ForEach(items) { w in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 4) {
-                                Text(w.label)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(Color.dim)
-                                    .lineLimit(1)
-                                Spacer(minLength: 2)
-                                Text("\(Int(w.utilization.rounded())) %")
-                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(GeminiUsage.barColor(for: group, utilization: w.utilization))
-                            }
-                            ProgressBar(
-                                progress: w.utilization / 100,
-                                color: GeminiUsage.barColor(for: group, utilization: w.utilization),
-                                height: 4
-                            )
-                            Text(w.resetsAt.map { ClaudeUsage.resetText($0, now: now) } ?? tr("bereit"))
-                                .font(.system(size: 8.5))
-                                .foregroundStyle(Color.white.opacity(0.4))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                }
+                Text(tr("Keine Daten")).font(.system(size: 10)).foregroundStyle(Color.dim)
+            }
+            ForEach(items) { w in
+                LimitCell(label: w.label, utilization: w.utilization, color: GeminiUsage.barColor(for: group, utilization: w.utilization),
+                          reset: w.resetsAt.map { ClaudeUsage.resetText($0, now: now) } ?? tr("bereit"))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

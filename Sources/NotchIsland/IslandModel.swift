@@ -41,6 +41,14 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .widgets: return "square.grid.2x2.fill"
         }
     }
+    /// Kurzer Name für die Tab-Leiste
+    var shortTitle: String {
+        switch self {
+        case .agenda: return CalendarService.shared.source == .semesterplaner ? tr("Planer") : tr("Kalender")
+        case .web: return tr("Web")
+        default: return title
+        }
+    }
     var title: String {
         switch self {
         case .home: return tr("Start")
@@ -113,7 +121,11 @@ struct Toast: Identifiable, Equatable {
     var file: URL? = nil
     var message: MessageInfo? = nil
 
+    let createdAt = Date()
+
     var large: Bool { !buttons.isEmpty || file != nil }
+    /// Bleibt unter dem Mauszeiger stehen, statt die Insel aufzuklappen
+    var staysOnHover: Bool { file != nil || !buttons.isEmpty || message != nil }
     static func == (a: Toast, b: Toast) -> Bool {
         a.id == b.id && a.title == b.title && a.subtitle == b.subtitle && a.message?.count == b.message?.count
     }
@@ -130,6 +142,14 @@ enum Presentation: Equatable {
     case toast(Toast)
     case hud(HUDKind)
     case expanded
+
+    /// Große Formen (aufgeklappt, Hinweis, Anfrage) bekommen einen feinen Rand
+    var isLarge: Bool {
+        switch self {
+        case .expanded, .toast, .compact(.permission), .compact(.ringing): return true
+        default: return false
+        }
+    }
 }
 
 // MARK: - Modell
@@ -151,12 +171,18 @@ final class IslandModel: ObservableObject {
     @Published private(set) var holds: Set<String> = []
     var isHeld: Bool { pinned || !holds.isEmpty }
 
+    private var holdWork: [String: DispatchWorkItem] = [:]
+
     func hold(_ reason: String, max: TimeInterval = 60) {
-        holds.insert(reason)
-        DispatchQueue.main.asyncAfter(deadline: .now() + max) { [weak self] in self?.release(reason) }
+        if !holds.contains(reason) { holds.insert(reason) }
+        holdWork[reason]?.cancel()   // sonst beendet die Uhr eines früheren Aufrufs den neuen zu früh
+        let w = DispatchWorkItem { [weak self] in self?.release(reason) }
+        holdWork[reason] = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + max, execute: w)
     }
 
     func release(_ reason: String) {
+        holdWork.removeValue(forKey: reason)?.cancel()
         guard holds.remove(reason) != nil else { return }
         if !isHeld && !hovering && isExpanded && !dropMode { collapse() }
     }
@@ -320,28 +346,85 @@ final class IslandModel: ObservableObject {
 
     // MARK: Geometrie
 
-    static let expandedHeight: CGFloat = 210
-
-    func wing(_ k: ActivityKind) -> CGFloat {
+    /// Breite des linken Flügels (Symbol, ggf. Anzahl) – links neben der Notch
+    private func leadingWidth(_ k: ActivityKind) -> CGFloat {
+        var w: CGFloat
         switch k {
-        case .media: return 42
-        case .timer: return 64
-        case .pomodoro: return 72
-        case .claude, .gemini: return 58
-        case .sessions: return max(34, CGFloat(min(SessionStore.shared.sessions.count, SessionDots.maxDots)) * 11 + 14)
-        case .geminiSessions: return max(34, CGFloat(min(GeminiSessionStore.shared.sessions.count, GeminiSessionDots.maxDots)) * 11 + 14)
-        case .call: return 74
-        case .meeting: return 72
-        case .download: return 56
-        case .camera, .mic: return 44
+        case .media: w = 36
+        case .call: w = 54
+        case .claude: w = ClaudeService.shared.activeSessionCount > 1 ? 46 : 32
+        case .gemini: w = GeminiService.shared.activeSessionCount > 1 ? 46 : 32
+        case .ringing, .permission: return 0
+        default: w = 32
+        }
+        if secondary != nil { w += Self.secondaryWidth }
+        return w
+    }
+    static let secondaryWidth: CGFloat = 25
+
+    /// Breite des rechten Flügels (Zeit, Fortschritt, Punkte) – rechts neben der Notch
+    private func trailingWidth(_ k: ActivityKind) -> CGFloat {
+        switch k {
+        case .media: return 36
+        case .timer, .pomodoro, .claude, .gemini: return 54
+        case .sessions: return StatusDots.width(SessionStore.shared.activeStatuses.count)
+        case .geminiSessions: return StatusDots.width(GeminiSessionStore.shared.activeStatuses.count)
+        case .call: return CallMonitor.shared.micMuted ? 74 : 54
+        case .meeting: return 76
+        case .download: return DownloadMonitor.shared.active.first?.progress == nil ? 68 : 34
+        case .mic: return 34
+        case .camera: return 26
         case .ringing, .permission: return 0
         }
     }
 
+    /// Form der kleinen Insel. Sie verdeckt nie ein Menüleisten-Symbol: Reicht der Platz rechts nicht,
+    /// wandert der rechte Inhalt neben das Symbol links bzw. entfällt, wenn auch dort Menüs stehen.
+    struct CompactShape: Equatable {
+        enum Mode: Equatable { case normal, stackedLeft, iconOnly }
+        var left: CGFloat = 0
+        var right: CGFloat = 0
+        var mode = Mode.normal
+        var showsSecondary = true
+        /// Verschiebung der Mitte gegenüber der Notch
+        var shift: CGFloat { (right - left) / 2 }
+    }
+
+    var compactShape: CompactShape {
+        guard case .compact(let k) = presentation, k != .ringing, k != .permission else { return CompactShape() }
+        let l = leadingWidth(k), r = trailingWidth(k)
+        let normal = CompactShape(left: l, right: r)
+        // Grenzen gelten für den Hauptbildschirm (dort werden sie gemessen)
+        guard hasNotch, let primary = NSScreen.screens.first, abs(primary.frame.width - screenWidth) < 1 else { return normal }
+        return Self.fitCompact(left: l, right: r, secondary: secondary != nil,
+                               freeLeft: menuBarLeftLimit.map { primary.frame.midX - notchSize.width / 2 - $0 },
+                               freeRight: menuBarRightLimit.map { $0 - primary.frame.midX - notchSize.width / 2 })
+    }
+
+    /// Reine Rechnung (getestet): passt die Form in den freien Platz links und rechts der Notch?
+    static func fitCompact(left l: CGFloat, right r: CGFloat, secondary: Bool,
+                           freeLeft: CGFloat?, freeRight: CGFloat?) -> CompactShape {
+        let ear: CGFloat = 8   // geschwungenes „Ohr“ plus etwas Luft
+        let fitsRight = freeRight.map { r + ear <= $0 } ?? true
+        func fitsLeft(_ w: CGFloat) -> Bool { freeLeft.map { w + ear <= $0 } ?? true }
+        let slim = secondary ? l - secondaryWidth : l
+        if fitsRight {
+            if fitsLeft(l) || !secondary { return CompactShape(left: l, right: r) }
+            return CompactShape(left: slim, right: r, showsSecondary: false)
+        }
+        if fitsLeft(slim + r) { return CompactShape(left: slim + r, right: 0, mode: .stackedLeft, showsSecondary: false) }
+        return CompactShape(left: slim, right: 0, mode: .iconOnly, showsSecondary: false)
+    }
+
+    /// So weit liegt die Mitte der Insel neben der Mitte der Notch (nur in der kompakten Form)
+    var islandShift: CGFloat { compactShape.shift }
+
     func bodySize(_ p: Presentation) -> CGSize {
-        var s = naturalBodySize(p)
-        if case .compact(let k) = p, compactLayout.dropTrailing { s.width -= wing(k) }
-        return s
+        if case .compact(let k) = p, k != .ringing, k != .permission {
+            let c = compactShape
+            return CGSize(width: notchSize.width + c.left + c.right, height: notchSize.height)
+        }
+        return naturalBodySize(p)
     }
 
     private func naturalBodySize(_ p: Presentation) -> CGSize {
@@ -364,7 +447,7 @@ final class IslandModel: ObservableObject {
                 let wide = (p?.options.count ?? 0) > 3
                 return CGSize(width: max(notchSize.width + (wide ? 420 : 330), wide ? 620 : 520), height: notchSize.height + head + 36)
             }
-            return CGSize(width: n.width + 2 * wing(k), height: n.height)
+            return n   // kompakte Formen rechnet compactShape
         case .toast(let t):
             if let m = t.message {
                 var h: CGFloat = 64
@@ -380,62 +463,34 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    /// Jeder Tab bekommt nur so viel Platz, wie er braucht. "Start" ist bewusst klein.
+    /// Eine Breite für alle Tabs – die Insel springt beim Wechseln nicht hin und her. Nur die Höhe passt sich dem Inhalt an.
+    var expandedWidth: CGFloat {
+        let n = notchSize.width
+        let left = TabStrip.width(of: leftTabs) + TabStrip.edge + 8
+        let right = TabStrip.width(of: rightOrderedTabs) + TabStrip.controls + TabStrip.edge + 8
+        return max(660, n + 2 * max(left, right))
+    }
+
     func expandedSize() -> CGSize {
-        let n = notchSize
-        let big = max(640, n.width + 420)
-        if dropMode { return CGSize(width: big, height: Converter.options(for: dragURLs).isEmpty ? 196 : 270) }
-        let base: CGSize
+        let w = expandedWidth
+        let chrome = notchSize.height + Theme.contentTop + Theme.contentBottom   // Kopfzeile + Ränder
+        if dropMode { return CGSize(width: w, height: chrome + (Converter.options(for: dragURLs).isEmpty ? 130 : 202)) }
+        let content: CGFloat
         switch tab {
-        case .home: base = CGSize(width: n.width + 530, height: n.height + 104)
-        case .shelf: base = CGSize(width: big, height: 196)
-        case .timer: base = CGSize(width: big, height: 210)
-        case .pomodoro: base = CGSize(width: big, height: 210)
-        case .claude:
-            let strip: CGFloat = Opt.on(Opt.claudeUsage) ? 0 : 48
-            let count = SessionStore.shared.sessions.count
-            if count > 0 {
-                let hasStandaloneTask = ClaudeService.hasStandaloneTask(
-                    current: ClaudeService.shared.current,
-                    codeSessions: SessionStore.shared.sessions,
-                    displayStatus: { SessionStore.shared.displayStatus($0) },
-                    desktopSessions: ClaudeService.shared.desktopSessions
-                )
-                // Kopfzeile + Abstand oben + Liste + Abstände + Fußzeile (+ Nutzungsleiste), Fenster ist max. 380 hoch
-                let extra: CGFloat = hasStandaloneTask ? 118 : 0
-                let h = n.height + 10 + SessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8 + (48 - strip) + (strip == 0 ? 10 : 0)
-                base = CGSize(width: max(700, n.width + 480), height: min(h, 376))
-            } else {
-                base = ClaudeService.shared.current != nil ? CGSize(width: max(700, n.width + 480), height: 318 - strip) : CGSize(width: big, height: 282 - strip)
-            }
-        case .gemini:
-            let usageH: CGFloat = Opt.on(Opt.geminiUsage) ? GeminiUsage.shared.stripHeight + 8 : 0
-            let count = GeminiSessionStore.shared.sessions.count
-            if count > 0 {
-                let hasTask = GeminiService.shared.current != nil
-                let extra: CGFloat = hasTask ? 118 : 0
-                let h = n.height + 10 + GeminiSessionsPanel.height(for: count) + extra + 10 + 22 + 16 + 8 + usageH
-                base = CGSize(width: max(700, n.width + 480), height: min(h, 430))
-            } else {
-                base = GeminiService.shared.current != nil
-                    ? CGSize(width: max(700, n.width + 480), height: 270 + usageH)
-                    : CGSize(width: max(700, n.width + 480), height: 234 + usageH)
-            }
-        case .web: base = CGSize(width: big, height: WebFavorites.shared.rows > 1 ? 206 : 150)
-        case .colors: base = CGSize(width: max(680, n.width + 460), height: 214)
-        case .audio: base = CGSize(width: big, height: 206)
-        case .mirror: base = CGSize(width: big, height: 236)
-        case .widgets: base = CGSize(width: max(680, n.width + 460), height: 210)
-        case .agenda:
-            let pomoH: CGFloat = (CalendarService.shared.source == .semesterplaner && Opt.on(Opt.agendaPomodoroBar) && !isVisible(.pomodoro)) ? 44 : 0
-            base = CGSize(width: max(680, n.width + 460), height: 236 + pomoH)
+        case .home: content = HomeView.height
+        case .shelf: content = ShelfStore.shared.items.isEmpty ? 104 : 142
+        case .timer: content = TimerTabView.height
+        case .pomodoro: content = 152
+        case .claude: content = ClaudeTabView.height
+        case .gemini: content = GeminiTabView.height
+        case .web: content = WebFavorites.shared.rows > 1 ? 144 : 70
+        case .colors: content = 162
+        case .audio: content = AudioTabView.height
+        case .mirror: content = 154
+        case .widgets: content = widgetTab == .system ? 128 : 152
+        case .agenda: content = AgendaTabView.height
         }
-        // Genug Breite für alle links bzw. rechts neben die Notch gezogenen Tabs
-        let rightControls: CGFloat = (BatteryMonitor.shared.hasBattery ? 56 : 0) + 26 + 26 + 18
-        let leftWingNeeded = 14 + CGFloat(leftTabs.count) * TabButton.slot + 8
-        let rightWingNeeded = 8 + CGFloat(rightOrderedTabs.count) * TabButton.slot + rightControls + 14
-        let minHeaderWidth = n.width + 2 * max(leftWingNeeded, rightWingNeeded)
-        return CGSize(width: max(base.width, minHeaderWidth), height: base.height)
+        return CGSize(width: w, height: min(chrome + content, 376))
     }
 
     private func toastSize(large: Bool) -> CGSize {
@@ -470,37 +525,10 @@ final class IslandModel: ObservableObject {
     @Published var menuBarRightLimit: CGFloat?
     @Published var menuBarLeftLimit: CGFloat?
 
-    /// Lage der kleinen Insel neben der Notch: Wäre rechts kein Platz (Menüleisten-Symbole, macOS-Pills), wächst die
-    /// Insel nach links statt nach rechts, und die Blase wandert auf die linke Seite – rechts wird nichts verdeckt.
-    struct CompactLayout: Equatable { var shift: CGFloat = 0; var bubbleLeft = false; var dropTrailing = false; var hideBubble = false }
-
-    var compactLayout: CompactLayout {
-        // Mit Platzhalter-Pill liegen rechts neben der Notch nur Pills – die Insel bleibt, wie sie ist.
-        guard !MenuBarManager.shared.pillActiveForIsland else { return CompactLayout() }
-        guard case .compact = presentation, let primary = NSScreen.screens.first,
-              abs(primary.frame.width - screenWidth) < 1, let limitR = menuBarRightLimit else { return CompactLayout() }
-        let mid = primary.frame.midX
-        guard case .compact(let k) = presentation else { return CompactLayout() }
-        let r0 = radii(presentation).top
-        let half = naturalBodySize(presentation).width / 2 + r0
-        let right = mid + half, left = mid - half
-        let R = limitR - 6
-        let L = (menuBarLeftLimit ?? 0) + 6
-        let bubble: CGFloat = secondary.map { notchSize.height * ($0 == .media ? 2 : 1) + 8 } ?? 0
-        let maxShift = wing(k)   // so weit wandert der rechte Flügel nach links
-        // a) wie gewohnt, Blase rechts
-        if right + bubble <= R { return CompactLayout(shift: 0, bubbleLeft: false) }
-        // b) Insel passt rechts, nur die Blase nach links
-        if right <= R, bubble > 0, left - bubble >= L { return CompactLayout(shift: 0, bubbleLeft: true) }
-        // c) rechter Flügel zieht nach links (Inhalt links der Notch), Blase ebenfalls links
-        if maxShift > 0, left - maxShift - bubble >= L { return CompactLayout(shift: maxShift, bubbleLeft: bubble > 0) }
-        // d) Nirgends Platz: rechten Flügel weglassen (Details beim Aufklappen), die Insel endet an der Notch
-        let bl = bubble > 0 && left - bubble >= L
-        return CompactLayout(shift: maxShift / 2, bubbleLeft: bl, dropTrailing: true, hideBubble: bubble > 0 && !bl)
+    /// Hat der Nutzer die ausgeblendeten Symbole aufgeklappt? Sie stehen dann direkt neben der Notch – die kleine Insel macht Platz.
+    @Published var menuBarOverflowOpen = false {
+        didSet { if oldValue != menuBarOverflowOpen { update() } }
     }
-
-    var bubbleOnLeft: Bool { compactLayout.bubbleLeft }
-    var islandShift: CGFloat { compactLayout.shift }
 
     var secondary: ActivityKind? {
         guard case .compact(let k) = presentation, k != .ringing, k != .permission else { return nil }
@@ -528,6 +556,9 @@ final class IslandModel: ObservableObject {
             DownloadMonitor.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             WebFavorites.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             CameraMonitor.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            ShelfStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            AudioDevices.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            RemindersService.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
         ]
         Publishers.MergeMany(pubs)
             .sink { [weak self] in self?.setNeedsRecompute() }
@@ -674,7 +705,16 @@ final class IslandModel: ObservableObject {
             if newRinging { haptic() }
             update()
         }
+        // Ändert sich nur die Größe (neue Sitzung, Datei in der Ablage …), die Insel trotzdem neu zeichnen
+        let size = bodySize(presentation)
+        if size != lastSize || compactShape != lastShape {
+            lastSize = size
+            lastShape = compactShape
+            objectWillChange.send()
+        }
     }
+    private var lastSize = CGSize.zero
+    private var lastShape = CompactShape()
 
     private func update() {
         let p: Presentation
@@ -684,7 +724,7 @@ final class IslandModel: ObservableObject {
         else if activities.first == .ringing { p = .compact(.ringing) }
         else if let t = toast { p = .toast(t) }
         else if let h = hud { p = .hud(h) }
-        else if let a = activities.first { p = .compact(a) }
+        else if let a = activities.first, !menuBarOverflowOpen || a == .permission { p = .compact(a) }
         else { p = .idle }
         if p != presentation { presentation = p }
     }
@@ -696,7 +736,7 @@ final class IslandModel: ObservableObject {
     func show(_ t: Toast) {
         toastWork?.cancel()
         if toast?.id != t.id { toast?.onDismiss?() }
-        DevBridge.log("Hinweis: \(t.title) · \(t.subtitle ?? "")")
+        DevBridge.log(t.message == nil ? "Hinweis: \(t.title) · \(t.subtitle ?? "")" : "Hinweis: Nachricht")
         toast = t
         update()
         haptic()
@@ -717,8 +757,13 @@ final class IslandModel: ObservableObject {
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.toast?.id == t.id else { return }
             // Dokument-Hinweis bleibt, solange die Maus darauf zeigt oder gerade gezogen wird
-            if (t.file != nil || !t.buttons.isEmpty) && (self.hovering || NSEvent.pressedMouseButtons & 1 == 1) {
-                self.scheduleToastEnd(t, after: 0.5)
+            if t.staysOnHover && (self.hovering || NSEvent.pressedMouseButtons & 1 == 1) {
+                self.scheduleToastEnd(t, after: 0.8)
+                return
+            }
+            // Kam die Nachricht, während die Insel offen war, hat man sie nicht gesehen → nach dem Schließen noch zeigen
+            if t.message != nil, self.isExpanded, Date().timeIntervalSince(t.createdAt) < 60 {
+                self.scheduleToastEnd(t, after: 3)
                 return
             }
             self.dismissToast(id: t.id)
@@ -762,7 +807,8 @@ final class IslandModel: ObservableObject {
             if case .compact(.permission) = presentation { return }
             // Dokument zum Ziehen oder Hinweis mit Knöpfen (z. B. „Timer abgelaufen · Stopp“): nicht aufklappen,
             // sonst verschwinden die Knöpfe unter dem Mauszeiger.
-            if case .toast(let t) = presentation, t.file != nil || !t.buttons.isEmpty { return }
+            // Nachrichten bleiben unter dem Zeiger stehen, damit man sie in Ruhe lesen und anklicken kann.
+            if case .toast(let t) = presentation, t.staysOnHover { return }
             let w = DispatchWorkItem { [weak self] in self?.expand(tab: self?.hoverTab()) }
             hoverWork = w
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, Opt.double(Opt.hoverDelay)), execute: w)
@@ -778,24 +824,23 @@ final class IslandModel: ObservableObject {
     func hoverTab() -> IslandTab? {
         guard case .compact(let k) = presentation, let screen = hostView?.window?.screen else { return nil }
         let dx = NSEvent.mouseLocation.x - screen.frame.midX
-        let half = outerSize(presentation).width / 2
         let notchHalf = notchSize.width / 2
+        let c = compactShape
         let t: IslandTab?
-        if dx > half {
-            t = secondary == .media ? .home : secondary?.tab // Blase rechts neben der Insel
+        if let sec = secondary, c.showsSecondary, dx < -notchHalf, dx > -notchHalf - Self.secondaryWidth - 4 {
+            t = sec == .media ? .home : sec.tab             // zweites Symbol direkt neben der Notch
         } else if k == .sessions || k == .claude {
             // Bei aktiver Claude-Pille öffnet Hover auf die ganze Pille direkt Claude (bei „Aus“ nur die Flügel)
             t = (ClaudeService.shared.primaryMode != .off || abs(dx) > notchHalf) ? .claude : nil
         } else if k == .geminiSessions || k == .gemini {
             t = (GeminiService.shared.primaryMode != .off || abs(dx) > notchHalf) ? .gemini : nil
-        } else if k == .pomodoro {
+        } else if k == .pomodoro || k == .timer {
             t = k.tab
         } else if k == .media {
             t = abs(dx) > notchHalf ? .home : nil           // Cover links, Equalizer rechts
         } else {
             t = nil
         }
-        DevBridge.log("Hover-Tab: \(String(describing: t)) (compact \(k), dx \(Int(dx)), half \(Int(half)))")
         return t
     }
 

@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-struct IslandTimer: Identifiable, Equatable {
-    let id = UUID()
+struct IslandTimer: Identifiable, Equatable, Codable {
+    var id = UUID()
     var label: String
     var duration: TimeInterval
     var endDate: Date
@@ -16,7 +16,27 @@ struct IslandTimer: Identifiable, Equatable {
 final class TimerService: ObservableObject {
     static let shared = TimerService()
 
-    @Published private(set) var timers: [IslandTimer] = []
+    /// Nach Restzeit sortiert – der erste steht in der kleinen Insel. Wird gesichert, damit ein Neustart keinen Timer verschluckt.
+    @Published private(set) var timers: [IslandTimer] = [] {
+        didSet {
+            guard timers != oldValue else { return }
+            UserDefaults.standard.set(try? JSONEncoder().encode(timers), forKey: Self.storeKey)
+        }
+    }
+    private static let storeKey = "runningTimers"
+
+    /// Beim Start: laufende Timer der letzten Sitzung fortsetzen. Was über 10 Minuten abgelaufen ist, meldet sich nicht mehr.
+    func restore(now: Date = Date()) {
+        guard timers.isEmpty, let d = UserDefaults.standard.data(forKey: Self.storeKey),
+              let saved = try? JSONDecoder().decode([IslandTimer].self, from: d) else { return }
+        timers = Self.ordered(saved.filter { $0.isPaused || $0.endDate > now.addingTimeInterval(-600) })
+        if !timers.isEmpty { ensureTick() }
+    }
+
+    /// Laufende vor pausierten, dann nach Restzeit
+    static func ordered(_ t: [IslandTimer], now: Date = Date()) -> [IslandTimer] {
+        t.sorted { $0.isPaused != $1.isPaused ? !$0.isPaused : $0.remaining(at: now) < $1.remaining(at: now) }
+    }
     @Published private(set) var swStart: Date?
     @Published private(set) var swAccum: TimeInterval = 0
     @Published private(set) var laps: [TimeInterval] = []
@@ -36,16 +56,16 @@ final class TimerService: ObservableObject {
 
     func start(seconds: TimeInterval, label: String? = nil) {
         let l = label ?? Self.defaultLabel(seconds)
-        timers.append(IslandTimer(label: l, duration: seconds, endDate: Date().addingTimeInterval(seconds)))
-        timers.sort { $0.remaining() < $1.remaining() }
+        guard seconds > 0 else { return }
+        timers = Self.ordered(timers + [IslandTimer(label: l, duration: seconds, endDate: Date().addingTimeInterval(seconds))])
         ensureTick()
         haptic()
     }
 
     static func defaultLabel(_ s: TimeInterval) -> String {
         let m = Int(s / 60)
-        if m >= 60 && m % 60 == 0 { return "\(m / 60)-Std-Timer" }
-        return m > 0 ? "\(m)-Min-Timer" : tr("\(Int(s))-Sek-Timer")
+        if m >= 60 && m % 60 == 0 { return tr("\(m / 60)-Std-Timer") }
+        return m > 0 ? tr("\(m)-Min-Timer") : tr("\(Int(s))-Sek-Timer")
     }
 
     func togglePause(_ id: UUID) {
@@ -56,6 +76,7 @@ final class TimerService: ObservableObject {
         } else {
             timers[i].pausedRemaining = timers[i].remaining()
         }
+        timers = Self.ordered(timers)
     }
 
     func addMinute(_ id: UUID) {
@@ -63,6 +84,7 @@ final class TimerService: ObservableObject {
         timers[i].duration += 60
         if let r = timers[i].pausedRemaining { timers[i].pausedRemaining = r + 60 }
         else { timers[i].endDate = timers[i].endDate.addingTimeInterval(60) }
+        timers = Self.ordered(timers)
     }
 
     func cancel(_ id: UUID) {

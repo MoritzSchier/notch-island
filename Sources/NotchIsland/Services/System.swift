@@ -147,14 +147,14 @@ final class BatteryMonitor: ObservableObject {
             let bd = d["BatteryData"] as? [String: Any] ?? [:]
             func int(_ k: String) -> Int? { (d[k] as? NSNumber)?.intValue ?? (bd[k] as? NSNumber)?.intValue }
             func bdInt(_ k: String) -> Int? { (bd[k] as? NSNumber)?.intValue }
-            let mv = Double(int(tr("Voltage")) ?? int("AppleRawBatteryVoltage") ?? 0)
+            let mv = Double(int("Voltage") ?? int("AppleRawBatteryVoltage") ?? 0)
             let rawAmp = (d["InstantAmperage"] as? NSNumber ?? d["Amperage"] as? NSNumber)?.int64Value ?? 0
             let ma = Double(Int16(truncatingIfNeeded: rawAmp))
             // mAh-Werte: ältere Macs direkt, neuere (Apple Silicon) im Unterverzeichnis "BatteryData"
             let cur = int("AppleRawCurrentCapacity") ?? bdInt("RemainingCapacity") ?? 0
             let max = int("AppleRawMaxCapacity") ?? bdInt("FullChargeCapacity") ?? bdInt("NominalChargeCapacity") ?? 0
             let design = (d["DesignCapacity"] as? NSNumber)?.intValue ?? bdInt("DesignCapacity") ?? 0
-            let temp = (int(tr("Temperature")) ?? int("VirtualTemperature")).flatMap { $0 > 0 ? Double($0) / 100 : nil }
+            let temp = (int("Temperature") ?? int("VirtualTemperature")).flatMap { $0 > 0 ? Double($0) / 100 : nil }
             var adapter: Int?
             if let ad = d["AdapterDetails"] as? [String: Any], let w = (ad["Watts"] as? NSNumber)?.intValue, w > 0 { adapter = w }
             var det = BatteryDetails(watts: mv * ma / 1_000_000, volts: mv / 1000, amps: ma / 1000,
@@ -254,7 +254,9 @@ final class BluetoothMonitor: NSObject, ObservableObject {
         let now = Date()
         // Gleiches Gerät: höchstens alle 10 Minuten, und nur wenn es wirklich länger als 30 s weg war
         if let l = lastShown[id], now.timeIntervalSince(l) < 600 { return }
-        if let d = lastDisconnect[id], now.timeIntervalSince(d) < 30 { return }
+        // Uhren, Mäuse und Tastaturen verbinden sich ständig von selbst neu – erst nach einer Stunde Pause wieder melden
+        let audio = device.deviceClassMajor == kBluetoothDeviceClassMajorAudio
+        if let d = lastDisconnect[id], now.timeIntervalSince(d) < (audio ? 30 : 3600) { return }
         lastShown[id] = now
         // Akkustand braucht kurz, bis er gemeldet wird
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -321,6 +323,7 @@ final class CalendarService: ObservableObject {
     @Published private(set) var tasks: [AgendaTask] = []
     private var timer: Timer?
     private var plannerStamp: Date?
+    private var plannerLoadedAt = Date.distantPast
 
     /// Ein Termin, egal woher
     struct AgendaEvent: Identifiable, Equatable {
@@ -421,8 +424,10 @@ final class CalendarService: ObservableObject {
             // Nur neu einlesen, wenn sich die Datei geändert hat – sonst nur Vergangenes aussortieren
             let stamp = [SemesterPlaner.dataFile, SemesterPlaner.externalFile]
                 .compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate]) as? Date }.max()
-            if stamp != plannerStamp || stamp == nil {
+            // … und spätestens alle 15 Minuten, sonst rücken bei unveränderter Datei keine neuen Tage nach
+            if stamp != plannerStamp || stamp == nil || now.timeIntervalSince(plannerLoadedAt) > 900 {
                 plannerStamp = stamp
+                plannerLoadedAt = now
                 DispatchQueue.global(qos: .utility).async {
                     let r = SemesterPlaner.load(now: now)
                     DispatchQueue.main.async {
@@ -441,6 +446,9 @@ final class CalendarService: ObservableObject {
             return
         }
         if !tasks.isEmpty { tasks = [] }
+        // Freigabe kann jederzeit in den Systemeinstellungen erteilt oder entzogen werden
+        let granted = EKEventStore.authorizationStatus(for: .event) == .fullAccess
+        if granted != authorized { authorized = granted }
         guard authorized else {
             if !events.isEmpty { events = [] }
             if !agenda.isEmpty { agenda = [] }
@@ -465,15 +473,20 @@ final class CalendarService: ObservableObject {
         if list != events { events = list }
     }
 
-    var next: AgendaEvent? { events.first }
+    /// Nächster Termin. Läuft gerade ein langer (Arbeit, Vorlesung), hat ein in Kürze beginnender Vorrang.
+    var next: AgendaEvent? { Self.next(in: events, now: Date()) }
+
+    static func next(in events: [AgendaEvent], now: Date) -> AgendaEvent? {
+        events.first { $0.start > now && $0.start.timeIntervalSince(now) < 45 * 60 } ?? events.first
+    }
 
     /// Nächste offene Aufgabe aus dem Semester-Planer (überfällige zuerst)
     var nextTask: AgendaTask? { tasks.first }
 
     var soon: AgendaEvent? {
-        guard let e = next else { return nil }
-        let dt = e.start.timeIntervalSinceNow
-        return (dt < 15 * 60 && dt > -5 * 60) ? e : nil
+        let now = Date()
+        let near = events.filter { abs($0.start.timeIntervalSince(now) - 5 * 60) < 10 * 60 }   // 5 min vorbei … in 15 min
+        return near.first { $0.start > now } ?? near.first
     }
 
     static func shortCountdown(to d: Date, now: Date) -> String {
@@ -710,6 +723,7 @@ final class DockBadgeMonitor: ObservableObject {
     }
 
     private func poll() {
+        if !Prefs.on(Prefs.showBadges), !badges.isEmpty { badges = [] }
         guard Prefs.on(Prefs.showBadges), AXIsProcessTrusted(),
               let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return }
         let pid = dock.processIdentifier

@@ -251,21 +251,10 @@ struct ClaudeUsageStrip: View {
             switch usage.state {
             case .ok where !usage.windows.isEmpty:
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                    HStack(spacing: 16) {
+                    HStack(spacing: 18) {
                         ForEach(usage.windows.prefix(3)) { w in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 5) {
-                                    Text(w.label).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
-                                    Spacer(minLength: 2)
-                                    Text("\(Int(w.utilization.rounded())) %")
-                                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                        .foregroundStyle(ClaudeUsage.color(w.utilization))
-                                }
-                                ProgressBar(progress: w.utilization / 100, color: ClaudeUsage.color(w.utilization), height: 4)
-                                Text(ClaudeUsage.resetText(w.resetsAt, now: ctx.date))
-                                    .font(.system(size: 9)).foregroundStyle(Color.white.opacity(0.4)).lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
+                            LimitCell(label: w.short, utilization: w.utilization, color: ClaudeUsage.color(w.utilization),
+                                      reset: ClaudeUsage.resetText(w.resetsAt, now: ctx.date))
                         }
                     }
                 }
@@ -286,7 +275,8 @@ struct ClaudeUsageStrip: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.cardFill))
         .onAppear { ClaudeUsage.shared.refresh() }
     }

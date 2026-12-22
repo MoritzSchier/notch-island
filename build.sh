@@ -13,7 +13,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.6.1"
+VERSION="2.0.0"
 BUNDLE_ID="io.github.notchisland"
 GITHUB_REPO=""          # z. B. "deinname/notch-island" – dort sucht die App nach Updates
 INSTALL_DIR="$HOME/Applications"
@@ -69,27 +69,6 @@ else
   BIN="$(build_arch "$NATIVE")" || exit 1
 fi
 
-# Widget-Erweiterung für die Platzhalter-Live-Aktivität (nur mit macOS-27.3-SDK; sonst ohne)
-WIDGET=""
-SDKV="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || echo 0)"
-if [ "$(printf '%s\n27.3\n' "$SDKV" | sort -V | head -1)" = "27.3" ]; then
-  WOUT=".build/widget"; mkdir -p "$WOUT"
-  SDKP="$(xcrun --sdk macosx --show-sdk-path)"
-  build_widget() {
-    xcrun swiftc -O -parse-as-library -application-extension -module-name NotchIslandWidget \
-      -target "$1-apple-macos27.3" -sdk "$SDKP" \
-      Widget/LiveActivityWidget.swift Sources/NotchIsland/Services/SpacerPillAttributes.swift \
-      -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain \
-      -o "$WOUT/NotchIslandWidget-$1" >>"$LOG" 2>&1
-  }
-  if [ $UNIVERSAL = 1 ]; then
-    build_widget arm64 && build_widget x86_64 && lipo -create "$WOUT/NotchIslandWidget-arm64" "$WOUT/NotchIslandWidget-x86_64" -output "$WOUT/NotchIslandWidget" && WIDGET="$WOUT/NotchIslandWidget"
-  else
-    build_widget "$NATIVE" && cp "$WOUT/NotchIslandWidget-$NATIVE" "$WOUT/NotchIslandWidget" && WIDGET="$WOUT/NotchIslandWidget"
-  fi
-  [ -n "$WIDGET" ] && say "→ Widget-Erweiterung gebaut" || say "  (Widget-Erweiterung übersprungen – siehe build.log)"
-fi
-
 APP="$INSTALL_DIR/Notch Island.app"
 mkdir -p "$INSTALL_DIR"
 PLIST="$(sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" -e "s/__VERSION__/$VERSION/g" -e "s#__REPO__#$GITHUB_REPO#g" Resources/Info.plist)"
@@ -97,8 +76,7 @@ STAMP=".build/.installed"
 
 # Unverändert? Dann nur neu starten – so bleiben Signatur und Freigaben gleich.
 if [ $PACKAGE = 0 ] && [ -f "$APP/Contents/MacOS/NotchIsland" ] && cmp -s "$BIN/NotchIsland" "$STAMP" \
-   && [ "$PLIST" = "$(cat "$APP/Contents/Info.plist" 2>/dev/null)" ] \
-   && { [ -z "$WIDGET" ] || cmp -s "$WIDGET" "$STAMP.widget"; }; then
+   && [ "$PLIST" = "$(cat "$APP/Contents/Info.plist" 2>/dev/null)" ]; then
   pkill -x NotchIsland 2>/dev/null || true; sleep 0.5
   open "$APP"; sleep 2
   pgrep -x NotchIsland >/dev/null && say "✓ Notch Island läuft (unverändert, nur neu gestartet)"
@@ -115,18 +93,7 @@ make_app() {
   strip -S -x "$A/Contents/MacOS/NotchIsland" "$A/Contents/MacOS/notch-mcp" 2>>"$LOG" || true
   sed -e "s/__BUNDLE_ID__/$ID/g" -e "s/__VERSION__/$VERSION/g" -e "s#__REPO__#$GITHUB_REPO#g" Resources/Info.plist > "$A/Contents/Info.plist"
   iconutil -c icns Resources/AppIcon.iconset -o "$A/Contents/Resources/AppIcon.icns" >>"$LOG" 2>&1 || true
-  if [ -n "$WIDGET" ]; then
-    local X="$A/Contents/PlugIns/NotchIslandWidget.appex"
-    mkdir -p "$X/Contents/MacOS"
-    cp "$WIDGET" "$X/Contents/MacOS/NotchIslandWidget"
-    strip -S -x "$X/Contents/MacOS/NotchIslandWidget" 2>>"$LOG" || true
-    sed -e "s/__BUNDLE_ID__/$ID/g" -e "s/__VERSION__/$VERSION/g" Widget/Info.plist > "$X/Contents/Info.plist"
-  fi
   xattr -cr "$A" 2>/dev/null || true
-  if [ -n "$WIDGET" ]; then
-    codesign --force --sign - --entitlements Widget/Widget.entitlements --identifier "$ID.LiveActivity" \
-      -r="designated => identifier \"$ID.LiveActivity\"" "$A/Contents/PlugIns/NotchIslandWidget.appex" >>"$LOG" 2>&1 || say "  (Widget-Signatur fehlgeschlagen)"
-  fi
   # Feste Anforderung "identifier" → Freigaben (Bedienungshilfen usw.) bleiben nach Updates erhalten
   codesign --force --sign - --identifier "$ID.mcp" -r="designated => identifier \"$ID.mcp\"" "$A/Contents/MacOS/notch-mcp" >>"$LOG" 2>&1
   codesign --force --sign - --identifier "$ID" -r="designated => identifier \"$ID\"" "$A" >>"$LOG" 2>&1 || fail "Signieren fehlgeschlagen"
@@ -164,7 +131,6 @@ pkill -x NotchIsland 2>/dev/null || true
 sleep 0.3
 make_app "$APP" "$BUNDLE_ID"
 cp "$BIN/NotchIsland" "$STAMP"
-[ -n "$WIDGET" ] && cp "$WIDGET" "$STAMP.widget"
 say "✓ Installiert: $APP"
 
 # Claude wird im Einrichtungsassistenten (erster Start) verbunden – nicht automatisch.
@@ -173,7 +139,6 @@ say "✓ Installiert: $APP"
 if [ -f .devbridge ]; then defaults write "$BUNDLE_ID" devBridgeDir "$(pwd)"; else defaults delete "$BUNDLE_ID" devBridgeDir 2>/dev/null || true; fi
 
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >>"$LOG" 2>&1
-[ -d "$APP/Contents/PlugIns/NotchIslandWidget.appex" ] && pluginkit -a "$APP/Contents/PlugIns/NotchIslandWidget.appex" >>"$LOG" 2>&1
 open "$APP"
 sleep 3
 if pgrep -x NotchIsland >/dev/null; then

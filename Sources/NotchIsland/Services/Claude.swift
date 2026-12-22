@@ -58,6 +58,24 @@ enum ClaudePrimaryMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// Wie oft die Fenster einer App über die Bedienungshilfen gelesen werden: zügig, solange dort gearbeitet wird oder die App
+/// vorn ist, sonst selten. Je länger ein Durchlauf dauert (großer Chat), desto größer der Abstand – das hält beide Apps ruhig.
+struct ScanPace {
+    private(set) var next = Date.distantPast
+
+    static func delay(duration: TimeInterval, busy: Bool) -> TimeInterval {
+        busy ? min(4, max(0.9, duration * 2)) : min(10, max(2.5, duration * 8))
+    }
+
+    mutating func finished(duration: TimeInterval, busy: Bool, now: Date = Date()) {
+        next = now.addingTimeInterval(Self.delay(duration: duration, busy: busy))
+    }
+    /// `front`: App ist gerade vorn – dann nicht auf einen langen Abstand warten
+    func isDue(front: Bool, now: Date = Date()) -> Bool {
+        now >= next || (front && next.timeIntervalSince(now) > 3)
+    }
+}
+
 /// Zeigt, woran Claude gerade arbeitet.
 /// Quellen: 1) Claude-Desktop-App (erkennt den „Stopp“-Knopf über die Bedienungshilfen),
 ///          2) MCP-Werkzeug `notch_status` (Claude meldet selbst Fortschritt),
@@ -102,6 +120,7 @@ final class ClaudeService: ObservableObject {
 
     private let queue = DispatchQueue(label: "notch.claude", qos: .utility)
     private var polling = false
+    private var pace = ScanPace()
     private var negatives = 0
     private var manualAX: Set<pid_t> = []
     private var timer: Timer?
@@ -138,16 +157,23 @@ final class ClaudeService: ObservableObject {
         guard Prefs.on(Prefs.detectClaude), trusted, !polling else { return }
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Const.claudeBundle).first else {
             if current?.source == .desktop { finish(.done, silent: true) }
+            // App beendet: nichts läuft mehr (sonst bliebe die Anzahl laufender Chats für immer stehen)
+            if !desktopSessions.isEmpty { desktopSessions = [] }
             if !permissionIsDemo { lastAXPrompts = []; applyPrompts([]) }
             return
         }
+        let front = AppInfo.frontmost == Const.claudeBundle
+        guard pace.isDue(front: front) else { return }
         polling = true
         let pid = app.processIdentifier
         queue.async { [weak self] in
             guard let self else { return }
+            let began = Date()
             let r = self.detectGenerating(pid: pid)
+            let took = Date().timeIntervalSince(began)
             DispatchQueue.main.async {
                 self.polling = false
+                self.pace.finished(duration: took, busy: front || r.generating || self.current != nil || self.permission != nil)
                 // Eine offene Erlaubnis oder Rückfrage zählt als "wartet" – nicht als fertig
                 let sidebarActive = r.windows.flatMap(\.sidebarChats)
                 let activeTitle: String? = sidebarActive.first(where: { $0.waiting })?.title
@@ -157,7 +183,7 @@ final class ClaudeService: ObservableObject {
                 let activeCount = max(sidebarActive.count, r.windows.filter { $0.generating || $0.waiting }.count)
                 self.applyDetection(r.generating || !r.questions.isEmpty || !r.permissions.isEmpty,
                                     complete: r.complete, visited: r.visited, windowTitle: activeTitle, activeCount: activeCount)
-                self.updateDesktopSessions(r.windows)
+                self.updateDesktopSessions(r.windows, complete: r.complete)
                 self.lastAXPrompts = r.permissions + r.questions
                 self.applyPrompts(self.lastAXPrompts)
                 // („Claude benötigt deine Aufmerksamkeit“ wurde entfernt – zu viele Fehlalarme)
@@ -487,7 +513,7 @@ final class ClaudeService: ObservableObject {
         if state == .done { t.progress = 1 }
         t.finishedAt = Date()
         if let title { t.title = title }
-        if t.source == .desktop { t.title = state == .error ? tr("Fehler") : tr("Antwort fertig") }
+        if t.source == .desktop, t.title == tr("Claude denkt nach …") { t.title = tr("Antwort fertig") }
         current = nil
         negatives = 0
         missingSince = nil
@@ -504,12 +530,12 @@ final class ClaudeService: ObservableObject {
         // Aktuelles Nutzungslimit gleich mit anzeigen (kurz neu laden, höchstens ~3 s warten)
         ClaudeUsage.shared.refresh {
             let usage = ClaudeUsage.shared.state == .ok ? ClaudeUsage.shared.windows : []
-            var sub = t.source == .desktop ? tr("Antwort bereit · \(elapsed)") : (t.detail ?? tr("Fertig · \(elapsed)"))
+            var sub = t.source == .desktop ? tr("Claude ist fertig") + " · " + elapsed : (t.detail ?? tr("Fertig · \(elapsed)"))
             if let s = ClaudeUsage.shared.session { sub += tr(" · Limit \(Int(s.utilization.rounded())) %") }
             IslandModel.shared.show(Toast(
                 symbol: failed ? "exclamationmark.triangle.fill" : "sparkle",
                 tint: failed ? .red : .claude,
-                title: failed ? tr("Claude: Problem aufgetreten") : (t.source == .desktop ? tr("Claude ist fertig") : t.title),
+                title: failed ? tr("Claude: Problem aufgetreten") : t.title,
                 subtitle: sub,
                 trailing: failed ? .none : (usage.isEmpty ? .check : .usage(usage)),
                 duration: front ? 3.5 : 7,
@@ -596,6 +622,9 @@ final class ClaudeService: ObservableObject {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         var d: [String: Any] = [:]
         for q in c.queryItems ?? [] { d[q.name] = q.value ?? "" }
+        // Links kann jede Webseite auslösen: Anfragen (Freigaben, Rückfragen) kommen nur über den eigenen Helfer
+        d["kind"] = nil
+        d["id"] = nil
         let host = (c.host ?? "claude").lowercased()
         if host == "toast" || host == "timer" || host == "gemini" { d["kind"] = host }
         if d["source"] == nil { d["source"] = "code" }

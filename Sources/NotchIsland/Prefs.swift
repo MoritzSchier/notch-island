@@ -194,6 +194,12 @@ func formatDuration(_ t: TimeInterval) -> String {
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
 }
 
+/// Für die kleine Insel: höchstens fünf Zeichen breit – 4:09 / 24:21 / 1 h 05
+func formatCompact(_ t: TimeInterval) -> String {
+    let s = max(0, Int(t.rounded(.down)))
+    return s < 3600 ? String(format: "%d:%02d", s / 60, s % 60) : String(format: "%d h %02d", s / 3600, (s % 3600) / 60)
+}
+
 /// Restzeit eines Timers (aufgerundet, wie auf dem iPhone)
 func formatRemaining(_ t: TimeInterval) -> String {
     formatDuration(t.rounded(.up))

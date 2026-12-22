@@ -3,8 +3,6 @@ import AppKit
 
 struct IslandRootView: View {
     @ObservedObject var model = IslandModel.shared
-    @ObservedObject var claude = ClaudeService.shared
-    @ObservedObject var web = WebFavorites.shared
     @AppStorage(Prefs.simulateNotch) private var simulateNotch = false
     @AppStorage(Loc.key) private var language = "system"
 
@@ -13,24 +11,22 @@ struct IslandRootView: View {
         let s = model.bodySize(p)
         let r = model.radii(p)
         let w = s.width + 2 * r.top
+        let shape = NotchShape(topRadius: r.top, bottomRadius: r.bottom)
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                NotchShape(topRadius: r.top, bottomRadius: r.bottom)
-                    .fill(Color.black)
+                shape.fill(Color.black)
                 IslandContent(presentation: p)
                     .id(language)   // Sprache gewechselt → alles neu zeichnen
                     .padding(.horizontal, r.top)
                     .frame(width: w, height: s.height, alignment: .top)
-                    .clipShape(NotchShape(topRadius: r.top, bottomRadius: r.bottom))
+                    .clipShape(shape)
+                // Hauchdünner Rand, damit sich die offene Insel auch von dunklen Fenstern abhebt
+                shape.stroke(Color.white.opacity(p.isLarge ? 0.09 : 0), lineWidth: 1)
+                    .mask(LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .center))
+                    .allowsHitTesting(false)
             }
             .frame(width: w, height: s.height)
-            .overlay(alignment: model.bubbleOnLeft ? .topLeading : .topTrailing) {
-                SecondaryBubble()
-                    .opacity(model.compactLayout.hideBubble ? 0 : 1)
-                    .allowsHitTesting(!model.compactLayout.hideBubble)
-                    .offset(x: (model.bubbleOnLeft ? -1 : 1) * (model.notchSize.height * (model.secondary == .media ? 2 : 1) + 8))
-            }
-            .offset(x: -model.islandShift)
+            .offset(x: model.islandShift)
             .shadow(color: .black.opacity(shadowOpacity(p)), radius: p == .expanded ? 24 : 10, y: p == .expanded ? 10 : 4)
             // Ohne echte Notch: im Ruhezustand unsichtbar – außer „Notch simulieren“ ist an
             .opacity(!model.hasNotch && p == .idle && !simulateNotch ? 0 : 1)
@@ -86,22 +82,28 @@ struct CompactView: View {
         } else if kind == .permission {
             PermissionView()
         } else {
+            let c = model.compactShape
             HStack(spacing: 0) {
-                if model.compactLayout.dropTrailing {
-                    CompactLeading(kind: kind).frame(maxWidth: .infinity, alignment: .leading)
-                    Color.clear.frame(width: max(0, model.notchSize.width - 9))
-                } else if model.islandShift > 0 {
-                    // Rechts ist kein Platz: beide Flügel links der Notch, rechts bleibt nur die Notch selbst
-                    CompactLeading(kind: kind).frame(maxWidth: .infinity, alignment: .leading)
-                    CompactTrailing(kind: kind).padding(.trailing, 8)
-                    Color.clear.frame(width: max(0, model.notchSize.width - 9))
-                } else {
-                    CompactLeading(kind: kind).frame(maxWidth: .infinity, alignment: .leading)
-                    Color.clear.frame(width: model.notchSize.width)
-                    CompactTrailing(kind: kind).frame(maxWidth: .infinity, alignment: .trailing)
+                HStack(spacing: 7) {
+                    CompactLeading(kind: kind)
+                    if c.mode == .stackedLeft { CompactTrailing(kind: kind) }
+                    Spacer(minLength: 0)
+                    if c.showsSecondary, let sec = model.secondary {
+                        CompactLeading(kind: sec, small: true)
+                            .opacity(0.85)
+                            .transition(.scale(scale: 0.3).combined(with: .opacity))
+                            .id(sec.rawValue)
+                    }
+                }
+                .padding(.leading, 9).padding(.trailing, 3)
+                .frame(width: c.left)
+                Color.clear.frame(width: model.notchSize.width)
+                if c.right > 0 {
+                    CompactTrailing(kind: kind)
+                        .padding(.trailing, 9).padding(.leading, 2)
+                        .frame(width: c.right, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 9)
             .frame(height: model.notchSize.height)
             .contentShape(Rectangle())
             .onTapGesture { model.expand(tab: model.hoverTab()) }
@@ -201,6 +203,8 @@ struct CompactLeading: View {
 
 struct CompactTrailing: View {
     let kind: ActivityKind
+    @ObservedObject var sessionStore = SessionStore.shared
+    @ObservedObject var geminiStore = GeminiSessionStore.shared
     @ObservedObject var media = MediaController.shared
     @ObservedObject var calls = CallMonitor.shared
     @ObservedObject var timers = TimerService.shared
@@ -219,17 +223,17 @@ struct CompactTrailing: View {
                 HStack(spacing: 4) {
                     if calls.micMuted { Image(systemName: "mic.slash.fill").foregroundStyle(.orange) }
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(formatDuration(ctx.date.timeIntervalSince(calls.active?.start ?? ctx.date)))
+                        Text(formatCompact(ctx.date.timeIntervalSince(calls.active?.start ?? ctx.date)))
                     }
                     .foregroundStyle(.green)
                 }
             case .timer:
                 TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
                     if let t = timers.timers.first {
-                        Text(formatRemaining(t.remaining(at: ctx.date)))
+                        Text(formatCompact(t.remaining(at: ctx.date).rounded(.up)))
                             .foregroundStyle(t.isPaused ? Color.orange.opacity(0.6) : .orange)
                     } else {
-                        Text(formatDuration(timers.swElapsed(at: ctx.date))).foregroundStyle(.orange)
+                        Text(formatCompact(timers.swElapsed(at: ctx.date))).foregroundStyle(.orange)
                     }
                 }
             case .pomodoro:
@@ -245,23 +249,23 @@ struct CompactTrailing: View {
                     ProgressRing(progress: p, color: .claude, lineWidth: 2.5).frame(width: 15, height: 15)
                 } else {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(formatDuration(ctx.date.timeIntervalSince(claude.current?.startedAt ?? ctx.date)))
+                        Text(formatCompact(ctx.date.timeIntervalSince(claude.current?.startedAt ?? ctx.date)))
                             .foregroundStyle(Color.claude)
                     }
                 }
             case .sessions:
-                SessionDots()
+                StatusDots(statuses: sessionStore.activeStatuses)
             case .gemini:
                 if let p = gemini.current?.effectiveProgress {
                     ProgressRing(progress: p, color: .gemini, lineWidth: 2.5).frame(width: 15, height: 15)
                 } else {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(formatDuration(ctx.date.timeIntervalSince(gemini.current?.startedAt ?? ctx.date)))
+                        Text(formatCompact(ctx.date.timeIntervalSince(gemini.current?.startedAt ?? ctx.date)))
                             .foregroundStyle(Color.gemini)
                     }
                 }
             case .geminiSessions:
-                GeminiSessionDots()
+                StatusDots(statuses: geminiStore.activeStatuses)
             case .meeting:
                 TimelineView(.periodic(from: .now, by: 15)) { ctx in
                     Text(cal.soon.map { CalendarService.shortCountdown(to: $0.start, now: ctx.date) } ?? "")
@@ -304,39 +308,6 @@ struct ArtworkView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-    }
-}
-
-struct SecondaryBubble: View {
-    @ObservedObject var model = IslandModel.shared
-    @ObservedObject var media = MediaController.shared
-
-    var body: some View {
-        let d = model.notchSize.height
-        let wide = model.secondary == .media
-        ZStack(alignment: .leading) {
-            if let k = model.secondary {
-                Capsule()
-                    .fill(Color.black)
-                    .overlay {
-                        if wide {
-                            // Musik: Cover plus laufender Equalizer im Oval
-                            HStack(spacing: 6) {
-                                CompactLeading(kind: k, small: true)
-                                AudioBars(color: media.tint, playing: media.now?.isPlaying ?? false, height: 11)
-                            }
-                        } else {
-                            CompactLeading(kind: k, small: true)
-                        }
-                    }
-                    .frame(width: wide ? d * 2 : d, height: d)
-                    .id(k.rawValue)
-                    .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
-                    .onTapGesture { model.expand(tab: k.tab) }
-            }
-        }
-        .frame(width: wide ? d * 2 : d, height: d, alignment: .leading)
-        .animation(.spring(response: 0.45, dampingFraction: 0.7), value: model.secondary)
     }
 }
 
@@ -383,7 +354,7 @@ struct MessageToastView: View {
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                         if message.count > 1 {
-                            Text("\(message.appName) · \(message.count) Mitteilungen")
+                            Text(message.appName + " · " + tr("\(message.count) Mitteilungen"))
                                 .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.dim)
                         }
                     }
@@ -402,7 +373,7 @@ struct MessageToastView: View {
 
     static func ago(_ d: Date, now: Date) -> String {
         let s = Int(now.timeIntervalSince(d))
-        return s < 60 ? "jetzt" : tr("vor \(s / 60) Min")
+        return s < 60 ? tr("jetzt") : tr("vor \(s / 60) Min")
     }
 }
 

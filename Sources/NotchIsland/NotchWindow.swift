@@ -55,7 +55,17 @@ final class NotchWindowController: NSObject {
         updateGeometry()
         panel.orderFrontRegardless()
 
-        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in self?.tick() }
+        schedule(fast: true)
+    }
+
+    /// Zeigerposition abfragen: flüssig nahe der Notch oder während die Insel offen ist, sonst selten (spart Akku).
+    private var fast: Bool?
+    private func schedule(fast f: Bool) {
+        guard f != fast else { return }
+        fast = f
+        timer?.invalidate()
+        let t = Timer(timeInterval: f ? 1.0 / 30.0 : 0.12, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = f ? 0.004 : 0.03
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -114,15 +124,11 @@ final class NotchWindowController: NSObject {
         followScreen(loc)
         let f = screen.frame
         let p = model.presentation
+        let nearNotch = loc.y > f.maxY - 260 && abs(loc.x - f.midX) < 700
+        schedule(fast: nearNotch || p == .expanded || model.dropMode || NSEvent.pressedMouseButtons & 1 == 1)
         let s = model.outerSize(p)
         var rect = NSRect(x: f.midX - s.width / 2, y: f.maxY - s.height, width: s.width, height: s.height)
-        // Blase rechts neben der Insel (Musik ist ein doppelt so breites Oval)
-        rect.origin.x -= model.islandShift
-        if let sec = model.secondary, !model.compactLayout.hideBubble {
-            let extra = model.notchSize.height * (sec == .media ? 2 : 1) + 10
-            rect.size.width += extra
-            if model.bubbleOnLeft { rect.origin.x -= extra }
-        }
+        rect.origin.x += model.islandShift
         // Während Notch Island Menüleisten-Symbole verschiebt: Insel durchlässig lassen
         if MenuBarManager.shared.busy {
             if !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }

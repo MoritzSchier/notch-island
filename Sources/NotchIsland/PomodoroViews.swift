@@ -72,7 +72,8 @@ struct AgendaPomodoroStrip: View {
                         .frame(width: 7, height: 7)
                     Text(sp.draftMode == .pause ? tr("Pause") : tr("Fokus"))
                         .font(.system(size: 11, weight: .semibold))
-                    Text("· \(sp.draftLabel) · \(sp.draftMinutes) min")
+                    // „Pause · Pause“ vermeiden: Bezeichnung nur, wenn sie mehr sagt als der Modus
+                    Text((sp.draftMode == .pause || sp.draftLabel == tr("Fokus") ? "" : "· \(sp.draftLabel) ") + "· \(sp.draftMinutes) min")
                         .font(.system(size: 11))
                         .foregroundStyle(Color.dim)
                         .lineLimit(1)

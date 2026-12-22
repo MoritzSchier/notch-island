@@ -305,18 +305,83 @@ struct ClaudeGlyph: View {
     var size: CGFloat = 16
     var spinning = true
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !spinning)) { ctx in
-            let angle = spinning ? ctx.date.timeIntervalSinceReferenceDate * 120 : 0
-            Image(systemName: "sparkle")
-                .font(.system(size: size, weight: .bold))
-                .foregroundStyle(Color.claude)
-                .rotationEffect(.degrees(angle.truncatingRemainder(dividingBy: 360)))
+        SpinningGlyph(key: "claude-\(size)", size: size + 2, spinning: spinning) {
+            Image(systemName: "sparkle").font(.system(size: size, weight: .bold)).foregroundStyle(Color.claude)
         }
         .frame(width: size + 2, height: size + 2)
     }
 }
 
-/// Feststehendes Claude-Logo (Tab, Karten, Hinweise). Der drehende Stern bleibt ENTRANCE.
+/// Dreht ein Symbol über Core Animation. Das erledigt der Fensterserver – SwiftUI müsste dafür 30-mal pro Sekunde neu zeichnen.
+struct SpinningGlyph<Content: View>: NSViewRepresentable {
+    let key: String
+    let size: CGFloat
+    let spinning: Bool
+    @ViewBuilder let content: Content
+
+    func makeNSView(context: Context) -> SpinnerNSView {
+        let v = SpinnerNSView()
+        v.glyph.contents = GlyphCache.image(key: key) { content.frame(width: size, height: size) }
+        v.glyph.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        v.spinning = spinning
+        return v
+    }
+
+    func updateNSView(_ v: SpinnerNSView, context: Context) { v.spinning = spinning }
+}
+
+@MainActor private enum GlyphCache {
+    static var images: [String: CGImage] = [:]
+    static func image<V: View>(key: String, _ view: () -> V) -> CGImage? {
+        if let i = images[key] { return i }
+        let r = ImageRenderer(content: view())
+        r.scale = 3
+        images[key] = r.cgImage
+        return r.cgImage
+    }
+}
+
+final class SpinnerNSView: NSView {
+    let glyph = CALayer()
+    var spinning = false { didSet { if oldValue != spinning { apply() } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        glyph.contentsGravity = .resizeAspect
+        layer?.addSublayer(glyph)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }   // Klicks gehören der Insel darunter
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glyph.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        apply()   // außerhalb eines Fensters gehen Animationen verloren
+    }
+
+    private func apply() {
+        guard window != nil, spinning else { glyph.removeAnimation(forKey: "spin"); return }
+        guard glyph.animation(forKey: "spin") == nil else { return }
+        let a = CABasicAnimation(keyPath: "transform.rotation.z")
+        a.fromValue = 0
+        a.toValue = -2 * Double.pi
+        a.duration = 3
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        glyph.add(a, forKey: "spin")
+    }
+}
+
+/// Feststehendes Claude-Logo (Tab, Karten, Hinweise)
 struct ClaudeMark: View {
     var size: CGFloat = 16
     var color: Color = .claude

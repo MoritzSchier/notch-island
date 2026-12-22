@@ -159,7 +159,7 @@ struct SetupView: View {
                     }
                 }
             } else {
-                Label("Dein Mac hat eine Notch – die Insel nutzt sie direkt.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Label(tr("Dein Mac hat eine Notch – die Insel nutzt sie direkt."), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
             Text(tr("Tabs")).font(.headline).padding(.top, 6)
             Text(tr("Häkchen = Tab wird angezeigt. Reihenfolge: Zeile an ☰ ziehen oder Pfeile nutzen – die oberste steht in der Insel ganz links. Später änderbar unter Einstellungen › Tabs oder direkt in der Insel per Drag & Drop."))
@@ -237,7 +237,7 @@ struct SetupView: View {
                     Text(a.name)
                     Spacer()
                     switch automation[a.id] ?? .unknown {
-                    case .granted: Label("Erlaubt", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .granted: Label(tr("Erlaubt"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     case .denied:
                         Button(tr("In Einstellungen ändern")) { open("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") }
                     case .notRunning:
@@ -364,7 +364,7 @@ struct SetupView: View {
         HStack {
             Label(title, systemImage: symbol)
             Spacer()
-            if ok { Label("Erlaubt", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+            if ok { Label(tr("Erlaubt"), systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
             else { Button(tr("Erlauben"), action: ask) }
         }
     }

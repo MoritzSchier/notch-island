@@ -36,7 +36,7 @@ struct ShelfView: View {
                 }
                 .frame(height: 104)
                 HStack(spacing: 6) {
-                    Text(shelf.items.count == 1 ? tr("1 Objekt") : "\(shelf.items.count) Objekte")
+                    Text(shelf.items.count == 1 ? tr("1 Objekt") : tr("\(shelf.items.count) Objekte"))
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.dim)
                     Text(tr("· Herausziehen zum Ablegen")).font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.35))
                     Spacer(minLength: 0)
@@ -83,7 +83,7 @@ struct ShelfItemView: View {
             .strokeBorder(Color.blue.opacity(shelf.highlighted.contains(item.path) ? 0.9 : 0), lineWidth: 1.5))
         .overlay(alignment: .topLeading) {
             if shelf.highlighted.contains(item.path) {
-                Text("NEU").font(.system(size: 8, weight: .heavy)).padding(.horizontal, 4).padding(.vertical, 1.5)
+                Text(tr("NEU")).font(.system(size: 8, weight: .heavy)).padding(.horizontal, 4).padding(.vertical, 1.5)
                     .background(Capsule().fill(Color.blue)).offset(x: 3, y: 3)
             }
         }
@@ -140,7 +140,7 @@ struct DropZoneView: View {
                 SectionLabel(text: tr("Loslassen zum Ausführen"))
                 if let kind = kindLabel { Text("· " + kind).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.white.opacity(0.5)) }
                 Spacer()
-                Text("⌥ gedrückt = verschieben statt kopieren")
+                Text(tr("⌥ gedrückt = verschieben statt kopieren"))
                     .font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.4))
             }
             HStack(spacing: 7) {
@@ -167,7 +167,7 @@ struct DropZoneView: View {
         guard !urls.isEmpty else { return nil }
         let exts = Set(urls.map { $0.pathExtension.uppercased() }).filter { !$0.isEmpty }
         let what = exts.isEmpty ? tr("Ordner") : exts.sorted().joined(separator: ", ")
-        return urls.count == 1 ? "\(what)-Datei" : "\(urls.count) Dateien (\(what))"
+        return urls.count == 1 ? tr("\(what)-Datei") : tr("\(urls.count) Dateien (\(what))")
     }
 }
 

@@ -134,7 +134,7 @@ struct BatteryDetailCard: View {
                     }
                 }
                 if ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    Label("Stromsparmodus", systemImage: "leaf.fill").font(.system(size: 10.5)).foregroundStyle(.yellow)
+                    Label(tr("Stromsparmodus"), systemImage: "leaf.fill").font(.system(size: 10.5)).foregroundStyle(.yellow)
                 }
             }
         }
@@ -190,37 +190,9 @@ struct MirrorTabView: View {
             }
             .frame(width: 270, height: 152)
             VStack(alignment: .leading, spacing: 6) {
-                Label("Spiegel", systemImage: "person.crop.square").font(.system(size: 15, weight: .semibold))
+                Label(tr("Spiegel"), systemImage: "person.crop.square").font(.system(size: 15, weight: .semibold))
                 Text(tr("Kurzer Check vor dem Call. Die Kamera läuft nur, solange dieser Tab offen ist – das grüne Licht geht danach wieder aus."))
                     .font(.system(size: 12)).foregroundStyle(Color.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-struct MirrorWidget: View {
-    @State private var allowed = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
-
-    var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.white.opacity(0.06))
-                if allowed {
-                    CameraPreview()
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                } else {
-                    PillButton(title: tr("Kamera erlauben"), symbol: "camera.fill") {
-                        AVCaptureDevice.requestAccess(for: .video) { ok in DispatchQueue.main.async { allowed = ok } }
-                    }
-                }
-            }
-            .frame(width: 196, height: 128)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(tr("Spiegel")).font(.system(size: 14, weight: .semibold))
-                Text(tr("Kurzer Check vor dem Call – die Kamera läuft nur, solange dieser Tab offen ist."))
-                    .font(.system(size: 11.5)).foregroundStyle(Color.dim)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -278,7 +250,7 @@ struct ClipboardWidget: View {
 
     var body: some View {
         if clip.items.isEmpty {
-            Text(Prefs.on(Prefs.clipboardHistory) ? "Kopierte Texte erscheinen hier (nur im Arbeitsspeicher, Passwörter werden ignoriert)." : "Zwischenablage-Verlauf ist in den Einstellungen ausgeschaltet.")
+            Text(Prefs.on(Prefs.clipboardHistory) ? tr("Kopierte Texte erscheinen hier (nur im Arbeitsspeicher, Passwörter werden ignoriert).") : tr("Zwischenablage-Verlauf ist in den Einstellungen ausgeschaltet."))
                 .font(.system(size: 12)).foregroundStyle(Color.dim)
         } else {
             VStack(alignment: .leading, spacing: 6) {
@@ -288,7 +260,7 @@ struct ClipboardWidget: View {
                     Text(tr("· Klicken zum Kopieren")).font(.system(size: 10.5)).foregroundStyle(Color.white.opacity(0.3))
                     Spacer()
                     Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { clip.clear() } } label: {
-                        Label("Alle löschen", systemImage: "trash").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.red)
+                        Label(tr("Alle löschen"), systemImage: "trash").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.red)
                     }
                     .buttonStyle(.plain)
                 }
@@ -342,7 +314,7 @@ struct ClipRow: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(copied ? Color.green : Color.white.opacity(0.4))
                         .frame(width: 12)
-                    Text(copied ? "Kopiert" : clip.text.replacingOccurrences(of: "\n", with: " ⏎ "))
+                    Text(copied ? tr("Kopiert") : clip.text.replacingOccurrences(of: "\n", with: " ⏎ "))
                         .font(.system(size: 11.5)).lineLimit(1)
                         .foregroundStyle(copied ? Color.green : Color.white)
                     Spacer(minLength: 0)
@@ -377,6 +349,7 @@ struct ClipRow: View {
     private func startEditing() {
         draft = clip.text
         editing = true
+        model.hold("edit", max: 120)   // beim Tippen nicht zuklappen, nur weil der Zeiger daneben liegt
         model.hostView?.window?.makeKey()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { focused = true }
     }
@@ -388,7 +361,7 @@ struct ClipRow: View {
 
     private func endEditing() {
         editing = false
-
+        model.release("edit")
     }
 }
 
@@ -403,15 +376,14 @@ struct NoteWidget: View {
             .font(.system(size: 12.5))
             .scrollContentBackground(.hidden)
             .padding(8)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.cardFill))
+            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Color.cardFill))
             .overlay(alignment: .topLeading) {
                 if note.isEmpty {
                     Text(tr("Schnelle Notiz …")).font(.system(size: 12.5)).foregroundStyle(Color.white.opacity(0.35))
                         .padding(.horizontal, 13).padding(.vertical, 8).allowsHitTesting(false)
                 }
             }
-            .onAppear {
-                model.hostView?.window?.makeKey()
-            }
+            .onAppear { model.hostView?.window?.makeKey() }
+            .onChange(of: note) { _, _ in model.hold("note", max: 5) }   // solange man tippt, offen bleiben
     }
 }

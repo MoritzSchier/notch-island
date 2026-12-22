@@ -61,12 +61,13 @@ final class NotificationBannerMonitor {
     }
 
     /// Gemeinsamer Eingang für Banner und Datenbank – doppelte Meldungen werden zusammengefasst.
-    func deliver(bundleID: String?, appName: String? = nil, title rawTitle: String, subtitle: String?, body: String?, element: AXUIElement?) {
+    func deliver(bundleID: String?, appName: String? = nil, title rawTitle: String, subtitle: String?, body: String?, element: AXUIElement?, unique: Bool = false) {
         let now = Date()
         seen = seen.filter { now.timeIntervalSince($0.value) < 120 }
         let text = [subtitle, body].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let key = (bundleID ?? "") + "|" + rawTitle + "|" + String(text.prefix(60))
-        guard seen[key] == nil else { return }
+        // Banner werden mehrfach gelesen, Datenbank-Einträge genau einmal: dort sind zwei gleiche Nachrichten wirklich zwei
+        guard unique || seen[key] == nil else { return }
         seen[key] = now
         if let id = bundleID, id == Const.bundleID || AppInfo.isVisiblyFrontmost(id) { return }
         if let id = bundleID {
@@ -82,7 +83,7 @@ final class NotificationBannerMonitor {
         if sender == name, !msg.isEmpty, subtitle == nil, let b = msg.components(separatedBy: " · ").first, b.count < 40, msg.contains(" · ") {
             sender = b; msg = String(msg.dropFirst(b.count + 3))
         }
-        DevBridge.log("Mitteilung: \(bundleID ?? "?") · \(sender) · \(msg)")
+        DevBridge.log("Mitteilung: \(bundleID ?? "?") (\(msg.count) Zeichen)")   // nie Absender oder Inhalt protokollieren
         let model = IslandModel.shared
         let tap: () -> Void = {
             // Banner "anklicken" → öffnet den Chat/die Mail direkt; sonst die App
@@ -336,7 +337,7 @@ final class NotificationDBMonitor {
                     let id = Self.properBundleID(r.app)
                     // Mails kommen direkt aus der Mail-Datenbank (zuverlässiger) – sonst doppelt
                     if id == MailMonitor.mailBundle && MailMonitor.shared.active { continue }
-                    NotificationBannerMonitor.shared.deliver(bundleID: Self.properBundleID(r.app), title: r.title, subtitle: r.subtitle, body: r.body, element: nil)
+                    NotificationBannerMonitor.shared.deliver(bundleID: Self.properBundleID(r.app), title: r.title, subtitle: r.subtitle, body: r.body, element: nil, unique: true)
                 }
             }
         }

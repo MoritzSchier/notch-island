@@ -16,6 +16,8 @@ struct DesktopSession: Identifiable, Equatable {
     var window: AXUIElement?
     /// Optionaler Seitenleisten-Eintrag (springt bei Klick direkt zum laufenden Hintergrund-Chat)
     var chatButton: AXUIElement? = nil
+    /// Seit wann der Chat nicht mehr als „läuft“ zu sehen ist (kurze Pausen zwischen Werkzeugschritten zählen nicht als fertig)
+    var missingSince: Date? = nil
 
     static func == (a: DesktopSession, b: DesktopSession) -> Bool {
         a.id == b.id && a.state == b.state && a.activity == b.activity && a.name == b.name && a.updatedAt == b.updatedAt
@@ -51,61 +53,65 @@ extension ClaudeService {
         var sidebarChats: [DesktopChatState] = []
     }
 
-    func updateDesktopSessions(_ wins: [DesktopWindowState]) {
-        var seen = Set<String>()
-        func record(name rawName: String, generating: Bool, waiting: Bool, window: AXUIElement, button: AXUIElement?) {
-            let name = (rawName.isEmpty || rawName == "Claude") ? "Claude" : rawName
-            let id = "desktop:" + name
-            seen.insert(id)
-            let existing = desktopSessions.first { $0.id == id }
-            guard generating || waiting || existing != nil else { return }
-            var s = existing ?? DesktopSession(id: id, name: name, state: .running)
-            var newState: DesktopSession.State = waiting ? .waiting : (generating ? .running : .done)
-            // Kurze Pausen zwischen zwei Werkzeugschritten (5-Sekunden-Schonfrist von `current`) nicht als „fertig“ werten
-            if newState == .done && s.state == .running && current?.source == .desktop {
-                newState = .running
-            }
-            if s.state == .done && newState != .done { s.startedAt = Date() }
-            if newState != s.state || s.window == nil {
-                s.state = newState
-                s.activity = newState == .waiting ? tr("Wartet auf deine Antwort") : (newState == .running ? tr("Schreibt eine Antwort …") : tr("Fertig"))
-                s.updatedAt = Date()
-            }
+    /// Gleicht die Übersicht mit dem letzten Scan ab. Jeder Chat hat seine eigene Schonfrist – fertige Chats gelten also
+    /// auch dann als fertig, wenn nebenan noch andere laufen. Gibt die gerade fertig gewordenen Chats zurück.
+    @discardableResult
+    static func mergeSessions(_ list: inout [DesktopSession], windows: [DesktopWindowState], app: String, prefix: String,
+                              complete: Bool, now: Date = Date()) -> [DesktopSession] {
+        var active = Set<String>()
+        func record(_ rawName: String, waiting: Bool, window: AXUIElement, button: AXUIElement?) {
+            let name = rawName.isEmpty ? app : rawName
+            let id = prefix + name
+            // Derselbe Chat in zwei Fenstern: „wartet“ gewinnt
+            if active.contains(id), !waiting { return }
+            active.insert(id)
+            let state: DesktopSession.State = waiting ? .waiting : .running
+            var s = list.first { $0.id == id } ?? DesktopSession(id: id, name: name, state: state, startedAt: now, updatedAt: now)
+            if s.state == .done { s.startedAt = now }
+            if s.state != state { s.state = state; s.updatedAt = now }
+            s.activity = waiting ? tr("Wartet auf deine Antwort") : tr("Schreibt eine Antwort …")
             s.window = window
+            s.missingSince = nil
             if let button { s.chatButton = button }
-            upsert(s)
+            if let i = list.firstIndex(where: { $0.id == id }) { list[i] = s } else { list.append(s) }
         }
-
-        for w in wins {
-            for chat in w.sidebarChats {
-                record(name: chat.title, generating: chat.generating, waiting: chat.waiting, window: w.window, button: chat.button)
+        for w in windows {
+            for chat in w.sidebarChats where chat.generating || chat.waiting {
+                record(chat.title, waiting: chat.waiting, window: w.window, button: chat.button)
             }
-            let mainTitle = (w.title.isEmpty || w.title == "Claude") ? "Claude" : w.title
-            let alreadyInSidebar = w.sidebarChats.contains { $0.title.caseInsensitiveCompare(mainTitle) == .orderedSame }
-            if !alreadyInSidebar && (w.mainGenerating || w.waiting || w.sidebarChats.isEmpty) {
-                let effectiveGenerating = w.sidebarChats.isEmpty ? w.generating : w.mainGenerating
-                record(name: mainTitle, generating: effectiveGenerating, waiting: w.waiting && w.sidebarChats.isEmpty, window: w.window, button: nil)
+            let inSidebar = w.sidebarChats.contains { $0.title.caseInsensitiveCompare(w.title) == .orderedSame }
+            let running = w.sidebarChats.isEmpty ? w.generating : w.mainGenerating
+            let waiting = w.waiting && w.sidebarChats.isEmpty
+            if !inSidebar, running || waiting { record(w.title, waiting: waiting, window: w.window, button: nil) }
+        }
+        var finished: [DesktopSession] = []
+        if complete {   // ein abgebrochener Scan beweist nicht, dass ein Chat fertig ist
+            for i in list.indices where list[i].state != .done && !active.contains(list[i].id) {
+                let since = list[i].missingSince ?? now
+                list[i].missingSince = since
+                guard now.timeIntervalSince(since) >= doneAfter else { continue }
+                list[i].state = .done
+                list[i].activity = tr("Fertig")
+                list[i].updatedAt = since
+                finished.append(list[i])
             }
         }
-        // Fenster geschlossen oder Chat nicht mehr in der Seitenleiste aktiv → nach der 5s-Schonfrist als fertig markieren
-        let inGrace = current?.source == .desktop
-        for i in desktopSessions.indices where !seen.contains(desktopSessions[i].id) && desktopSessions[i].state != .done {
-            if inGrace && desktopSessions[i].state == .running { continue }
-            desktopSessions[i].state = .done
-            desktopSessions[i].activity = tr("Fertig")
-            desktopSessions[i].updatedAt = Date()
-        }
+        list.removeAll { $0.state == .done && now.timeIntervalSince($0.updatedAt) > 1800 }
+        return finished
     }
 
-    private func upsert(_ s: DesktopSession) {
-        if let i = desktopSessions.firstIndex(where: { $0.id == s.id }) {
-            if desktopSessions[i] != s || desktopSessions[i].window == nil { desktopSessions[i] = s }
-        } else {
-            desktopSessions.append(s)
-        }
-        // alte, fertige Sitzungen aufräumen
-        let now = Date()
-        desktopSessions.removeAll { $0.state == .done && now.timeIntervalSince($0.updatedAt) > 1800 }
+    func updateDesktopSessions(_ wins: [DesktopWindowState], complete: Bool) {
+        var list = desktopSessions
+        let finished = Self.mergeSessions(&list, windows: wins, app: "Claude", prefix: "desktop:", complete: complete)
+        if list != desktopSessions || zip(list, desktopSessions).contains(where: { $0.missingSince != $1.missingSince }) { desktopSessions = list }
+        // Der letzte laufende Chat meldet sich über `finish` – hier nur die, neben denen noch andere laufen
+        if activeSessionCount > 0 { finished.forEach { announce($0, tint: .claude, symbol: "sparkle", app: tr("Claude")) { self.focus($0) } } }
+    }
+
+    func announce(_ s: DesktopSession, tint: Color, symbol: String, app: String, open: @escaping (DesktopSession) -> Void) {
+        let dur = formatDuration(s.updatedAt.timeIntervalSince(s.startedAt))
+        IslandModel.shared.show(Toast(symbol: symbol, tint: tint, title: s.name, subtitle: tr("\(app) ist fertig · \(dur)"),
+                                      trailing: .check, duration: 5, onTap: { open(s) }))
     }
 
     /// Zur Sitzung springen: Claude-Fenster nach vorn holen und ggf. den laufenden Hintergrund-Chat öffnen
@@ -118,81 +124,5 @@ extension ClaudeService {
             _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
         }
         AppInfo.activate(Const.claudeBundle)
-    }
-}
-
-// MARK: - Übersicht im Claude-Tab
-
-struct DesktopSessionsView: View {
-    @ObservedObject var claude = ClaudeService.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                SectionLabel(text: tr("Sitzungen"))
-                Spacer()
-                let n = claude.activeSessionCount
-                if n > 0 {
-                    Text(tr("\(n) aktiv")).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.claude)
-                }
-            }
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 5) {
-                    ForEach(claude.visibleSessions) { s in
-                        DesktopSessionRow(session: s)
-                            .onTapGesture { claude.focus(s) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct DesktopSessionRow: View {
-    let session: DesktopSession
-    var accent: Color = .claude
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ZStack {
-                Circle().fill(color.opacity(0.18))
-                Image(systemName: "bubble.left.fill")
-                    .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(color)
-            }
-            .frame(width: 22, height: 22)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 5) {
-                    Text(session.name).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
-                    Spacer(minLength: 2)
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(session.state == .done ? stateText : formatDuration(ctx.date.timeIntervalSince(session.startedAt)))
-                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit()).foregroundStyle(color)
-                    }
-                }
-                Text(session.activity ?? stateText)
-                    .font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.55)).lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 7).padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(session.state == .waiting ? Color.yellow.opacity(0.12) : Color.white.opacity(0.05)))
-        .contentShape(Rectangle())
-        .help(tr("Klicken, um zu dieser Sitzung zu springen"))
-    }
-
-    private var color: Color {
-        switch session.state {
-        case .waiting: return .yellow
-        case .running: return accent
-        case .done: return .green
-        }
-    }
-
-    private var stateText: String {
-        switch session.state {
-        case .waiting: return tr("wartet")
-        case .running: return tr("läuft")
-        case .done: return tr("fertig")
-        }
     }
 }

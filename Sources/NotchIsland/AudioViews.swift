@@ -114,6 +114,11 @@ struct AudioTabView: View {
     @ObservedObject var audio = AudioDevices.shared
     @ObservedObject var calls = CallMonitor.shared
 
+    static var height: CGFloat {
+        let n = min(4, max(1, max(AudioDevices.shared.outputs.count, AudioDevices.shared.inputs.count)))
+        return 20 + CGFloat(n) * 37 + 24
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             column(title: tr("Ausgabe"), devices: audio.outputs, selected: audio.defaultOutput, input: false) {

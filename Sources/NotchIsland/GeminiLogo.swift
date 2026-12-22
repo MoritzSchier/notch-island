@@ -79,11 +79,7 @@ struct GeminiGlyph: View {
     var spinning = true
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !spinning)) { ctx in
-            let angle = spinning ? ctx.date.timeIntervalSinceReferenceDate * 120 : 0
-            GeminiMark(size: size)
-                .rotationEffect(.degrees(angle.truncatingRemainder(dividingBy: 360)))
-        }
-        .frame(width: size + 2, height: size + 2)
+        SpinningGlyph(key: "gemini-\(size)", size: size + 2, spinning: spinning) { GeminiMark(size: size) }
+            .frame(width: size + 2, height: size + 2)
     }
 }

@@ -5,13 +5,13 @@ struct TimerTabView: View {
     @State private var customMinutes = 10
 
     @AppStorage(Opt.timerPresets) private var presetsRaw = "1,3,5,10,15,25,45,60"
+    static let height: CGFloat = 108
     private var presets: [Int] { _ = presetsRaw; return Opt.timerPresetMinutes }
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 9) {
                 if ts.timers.isEmpty {
-                    SectionLabel(text: tr("Timer"))
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 4), spacing: 7) {
                         ForEach(presets, id: \.self) { m in
                             PresetButton(title: m == 60 ? tr("1 Std") : tr("\(m) Min")) { ts.start(seconds: Double(m) * 60) }
@@ -24,7 +24,7 @@ struct TimerTabView: View {
                             ForEach(ts.timers) { t in TimerRow(timer: t) }
                         }
                     }
-                    .frame(maxHeight: 108)
+                    .frame(maxHeight: 82)
                     HStack(spacing: 6) {
                         ForEach([1, 5, 10, 25], id: \.self) { m in
                             PresetButton(title: tr("+ \(m) Min"), compact: true) { ts.start(seconds: Double(m) * 60) }
@@ -35,6 +35,7 @@ struct TimerTabView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
             StopwatchCard().frame(width: 206)
         }
+        .frame(height: Self.height, alignment: .top)
     }
 
     private var customRow: some View {
@@ -111,9 +112,16 @@ struct StopwatchCard: View {
     @ObservedObject var ts = TimerService.shared
 
     var body: some View {
-        Card(padding: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionLabel(text: tr("Stoppuhr"))
+        Card(padding: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    SectionLabel(text: tr("Stoppuhr"))
+                    Spacer()
+                    if let last = ts.laps.first {
+                        Text(tr("Runde \(ts.laps.count)") + " " + formatStopwatch(last))
+                            .font(.system(size: 10).monospacedDigit()).foregroundStyle(Color.dim)
+                    }
+                }
                 TimelineView(.animation(minimumInterval: 0.05, paused: !ts.swRunning)) { ctx in
                     Text(formatStopwatch(ts.swElapsed(at: ctx.date)))
                         .font(.system(size: 30, weight: .medium, design: .rounded).monospacedDigit())
@@ -137,15 +145,6 @@ struct StopwatchCard: View {
                             .background(Capsule().fill((ts.swRunning ? Color.red : Color.green).opacity(0.22)))
                     }
                     .buttonStyle(PressableStyle())
-                }
-                if let last = ts.laps.first {
-                    HStack {
-                        Text(tr("Runde \(ts.laps.count)"))
-                        Spacer()
-                        Text(formatStopwatch(last)).monospacedDigit()
-                    }
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Color.dim)
                 }
             }
         }

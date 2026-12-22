@@ -301,6 +301,7 @@ final class GeminiService: ObservableObject {
 
     private let queue = DispatchQueue(label: "notch.gemini", qos: .utility)
     private var polling = false
+    private var pace = ScanPace()
     private var negatives = 0
     private var missingSince: Date?
     private var incompleteSince: Date?
@@ -384,19 +385,25 @@ final class GeminiService: ObservableObject {
         guard Prefs.on(Prefs.detectGemini), AXIsProcessTrusted(), !polling else { return }
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Const.geminiBundle).first else {
             if current?.source == .desktop { finish(.done, silent: true) }
+            if !desktopSessions.isEmpty { desktopSessions = [] }
             if !lastAXPrompts.isEmpty {
                 lastAXPrompts = []
                 ClaudeService.shared.refreshPromptQueue()
             }
             return
         }
+        let front = AppInfo.frontmost == Const.geminiBundle
+        guard pace.isDue(front: front) else { return }
         polling = true
         let pid = app.processIdentifier
         queue.async { [weak self] in
             guard let self else { return }
+            let began = Date()
             let r = self.detectGenerating(pid: pid)
+            let took = Date().timeIntervalSince(began)
             DispatchQueue.main.async {
                 self.polling = false
+                self.pace.finished(duration: took, busy: front || r.generating || self.current != nil || !r.permissions.isEmpty)
                 let sidebarActive = r.windows.flatMap(\.sidebarChats)
                 let activeTitle: String? = sidebarActive.first(where: { $0.waiting })?.title
                     ?? sidebarActive.first(where: { $0.generating })?.title
@@ -405,7 +412,7 @@ final class GeminiService: ObservableObject {
                 let activeCount = max(sidebarActive.count, r.windows.filter { $0.generating || $0.waiting }.count)
                 self.applyDetection(r.generating || !r.permissions.isEmpty,
                                     complete: r.complete, visited: r.visited, windowTitle: activeTitle, activeCount: activeCount)
-                self.updateDesktopSessions(r.windows)
+                self.updateDesktopSessions(r.windows, complete: r.complete)
                 self.lastAXPrompts = r.permissions
                 ClaudeService.shared.refreshPromptQueue()
             }
@@ -624,54 +631,13 @@ final class GeminiService: ObservableObject {
         return .init(title: title, generating: status == .running, waiting: status == .waiting, button: button)
     }
 
-    private func updateDesktopSessions(_ wins: [ClaudeService.DesktopWindowState]) {
-        var seen = Set<String>()
-        func record(name rawName: String, generating: Bool, waiting: Bool, window: AXUIElement, button: AXUIElement?) {
-            let name = (rawName.isEmpty || rawName == "Gemini") ? "Gemini" : rawName
-            let id = "gemini-desktop:" + name
-            seen.insert(id)
-            let existing = desktopSessions.first { $0.id == id }
-            guard generating || waiting || existing != nil else { return }
-            var s = existing ?? DesktopSession(id: id, name: name, state: .running)
-            var newState: DesktopSession.State = waiting ? .waiting : (generating ? .running : .done)
-            if newState == .done && s.state == .running && current?.source == .desktop {
-                newState = .running
-            }
-            if s.state == .done && newState != .done { s.startedAt = Date() }
-            if newState != s.state || s.window == nil {
-                s.state = newState
-                s.activity = newState == .waiting ? tr("Wartet auf deine Antwort") : (newState == .running ? tr("Schreibt eine Antwort …") : tr("Fertig"))
-                s.updatedAt = Date()
-            }
-            s.window = window
-            if let button { s.chatButton = button }
-            if let i = desktopSessions.firstIndex(where: { $0.id == s.id }) {
-                if desktopSessions[i] != s || desktopSessions[i].window == nil { desktopSessions[i] = s }
-            } else {
-                desktopSessions.append(s)
-            }
+    private func updateDesktopSessions(_ wins: [ClaudeService.DesktopWindowState], complete: Bool) {
+        var list = desktopSessions
+        let finished = ClaudeService.mergeSessions(&list, windows: wins, app: "Gemini", prefix: "gemini-desktop:", complete: complete)
+        if list != desktopSessions || zip(list, desktopSessions).contains(where: { $0.missingSince != $1.missingSince }) { desktopSessions = list }
+        if activeSessionCount > 0 {
+            finished.forEach { ClaudeService.shared.announce($0, tint: .gemini, symbol: "sparkles", app: "Gemini") { self.focus($0) } }
         }
-
-        for w in wins {
-            for chat in w.sidebarChats {
-                record(name: chat.title, generating: chat.generating, waiting: chat.waiting, window: w.window, button: chat.button)
-            }
-            let mainTitle = (w.title.isEmpty || w.title == "Gemini") ? "Gemini" : w.title
-            let alreadyInSidebar = w.sidebarChats.contains { $0.title.caseInsensitiveCompare(mainTitle) == .orderedSame }
-            if !alreadyInSidebar && (w.mainGenerating || w.waiting || w.sidebarChats.isEmpty) {
-                let effectiveGenerating = w.sidebarChats.isEmpty ? w.generating : w.mainGenerating
-                record(name: mainTitle, generating: effectiveGenerating, waiting: w.waiting && w.sidebarChats.isEmpty, window: w.window, button: nil)
-            }
-        }
-        let inGrace = current?.source == .desktop
-        for i in desktopSessions.indices where !seen.contains(desktopSessions[i].id) && desktopSessions[i].state != .done {
-            if inGrace && desktopSessions[i].state == .running { continue }
-            desktopSessions[i].state = .done
-            desktopSessions[i].activity = tr("Fertig")
-            desktopSessions[i].updatedAt = Date()
-        }
-        let now = Date()
-        desktopSessions.removeAll { $0.state == .done && now.timeIntervalSince($0.updatedAt) > 1800 }
     }
 
     func focus(_ s: DesktopSession) {
@@ -692,7 +658,7 @@ final class GeminiService: ObservableObject {
         if state == .done { t.progress = 1 }
         t.finishedAt = Date()
         if let title { t.title = title }
-        if t.source == .desktop { t.title = state == .error ? tr("Fehler") : tr("Antwort fertig") }
+        if t.source == .desktop, t.title == tr("Gemini denkt nach …") { t.title = tr("Antwort fertig") }
         current = nil
         negatives = 0
         missingSince = nil
@@ -706,11 +672,11 @@ final class GeminiService: ObservableObject {
         let front = AppInfo.frontmost == targetBundle
         let failed = state == .error
         if !front && !failed && Opt.on(Opt.geminiSound) { NSSound(named: "Tink")?.play() }
-        let sub = t.source == .desktop ? tr("Antwort bereit · \(elapsed)") : (t.detail ?? tr("Fertig · \(elapsed)"))
+        let sub = t.source == .desktop ? tr("Gemini ist fertig") + " · " + elapsed : (t.detail ?? tr("Fertig · \(elapsed)"))
         IslandModel.shared.show(Toast(
             symbol: failed ? "exclamationmark.triangle.fill" : "sparkles",
             tint: failed ? .red : .gemini,
-            title: failed ? tr("Gemini: Problem aufgetreten") : (t.source == .desktop ? tr("Gemini ist fertig") : t.title),
+            title: failed ? tr("Gemini: Problem aufgetreten") : t.title,
             subtitle: sub,
             trailing: failed ? .none : .check,
             duration: front ? 3.5 : 6,

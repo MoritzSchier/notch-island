@@ -142,6 +142,8 @@ enum DevBridge {
         case "snap":
             let delay = parts.count > 1 ? Double(parts[1]) ?? 0.8 : 0.8
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { snapshot(name: parts.count > 2 ? parts[2] : "snap") }
+        case "realsnap":
+            DispatchQueue.main.asyncAfter(deadline: .now() + (parts.count > 1 ? Double(parts[1]) ?? 0.8 : 0.8)) { realSnapshot(name: parts.count > 2 ? parts[2] : "real") }
         case "axtree":
             // axtree [gemini] [Sekunden] – Bedienungshilfen-Baum der Claude- bzw. Gemini-App in axtree[_gemini].txt
             let isGemini = parts.count > 1 && parts[1].lowercased() == "gemini"
@@ -292,12 +294,8 @@ enum DevBridge {
         case "mbfit": MenuBarManager.shared.fit()
         case "mbopen": if parts.count > 1 { MenuBarManager.shared.open(parts[1]) }
         case "mbmenus": log("Menüfenster:\n" + MenuBarManager.shared.menuWindowsDebug())
-        case "pill": SpacerPill.set(width: parts.count > 1 ? Double(parts[1]) ?? 80 : 80); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("Pill: " + SpacerPill.describe()) }
-        case "mbswitch": MenuBarManager.shared.forcedState = parts.count > 1 ? (parts[1] == "auto" ? nil : parts[1] == "1") : nil
-        case "pillend": SpacerPill.end()
-        case "pillstate": log("Pill: " + SpacerPill.describe())
         case "mbon": UserDefaults.standard.set(parts.count < 2 || parts[1] != "0", forKey: MenuBarManager.enabledKey)
-        case "mblimits": let m = IslandModel.shared; log("Grenzen: rechts \(String(describing: m.menuBarRightLimit)) links \(String(describing: m.menuBarLeftLimit)) layout=\(m.compactLayout) outer=\(m.outerSize(m.presentation)) secondary=\(String(describing: m.secondary))")
+        case "mblimits": let m = IslandModel.shared; log("Grenzen: rechts \(String(describing: m.menuBarRightLimit)) links \(String(describing: m.menuBarLeftLimit)) offen=\(m.menuBarOverflowOpen) form=\(m.compactShape) outer=\(m.outerSize(m.presentation)) secondary=\(String(describing: m.secondary))")
         case "quit": NSApp.terminate(nil)
         default: break
         }
@@ -325,6 +323,17 @@ enum DevBridge {
             try? png.write(to: dir.appendingPathComponent("\(name).png"))
             log("snapshot \(name).png \(Int(r.width))x\(Int(r.height))")
         }
+    }
+
+    /// Echtes Bild des Insel-Fensters, wie es auf dem Bildschirm steht (nur das eigene Fenster, keine Bildschirmaufnahme-Freigabe nötig).
+    /// `snapshot` zeichnet dagegen neu und zeigt manche Symbole in falscher Farbe.
+    static func realSnapshot(name: String) {
+        typealias Fn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let w = model().hostView?.window, let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return }
+        let img = unsafeBitCast(sym, to: Fn.self)(.null, 8 /* nur dieses Fenster */, UInt32(w.windowNumber), 1 /* ohne Rahmen */)?.takeRetainedValue()
+        guard let img, let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { log("realsnap: kein Bild"); return }
+        try? png.write(to: dir.appendingPathComponent("\(name).png"))
+        log("realsnap \(name).png \(img.width)x\(img.height)")
     }
 
     private static func model() -> IslandModel { IslandModel.shared }

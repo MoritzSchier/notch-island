@@ -139,8 +139,6 @@ final class RemindersService: ObservableObject {
     private var timer: Timer?
 
     func start() {
-        guard Prefs.on(Prefs.showReminders) else { return }
-        authorized = EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
             self?.load()
         }
@@ -161,6 +159,9 @@ final class RemindersService: ObservableObject {
     }
 
     func load() {
+        // Jedes Mal prüfen: Einstellung und Freigabe können sich ändern, während die App läuft
+        let granted = EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+        if granted != authorized { authorized = granted }
         guard authorized, Prefs.on(Prefs.showReminders) else { if !upcoming.isEmpty { upcoming = [] }; return }
         let now = Date()
         let pred = store.predicateForIncompleteReminders(withDueDateStarting: now.addingTimeInterval(-7 * 24 * 3600),
@@ -185,7 +186,7 @@ final class RemindersService: ObservableObject {
         if h < 24 { return tr("in \(h) Std") }
         let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: now),
                                                    to: Calendar.current.startOfDay(for: d)).day ?? 0
-        return days == 1 ? "morgen" : tr("in \(days) Tagen")
+        return days == 1 ? tr("morgen") : tr("in \(days) Tagen")
     }
 }
 

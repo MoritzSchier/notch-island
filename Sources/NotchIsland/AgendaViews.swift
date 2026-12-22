@@ -33,8 +33,19 @@ struct AgendaTabView: View {
         }
     }
 
+    /// So hoch wie der Inhalt, höchstens fünf Zeilen – der Rest scrollt
+    static var height: CGFloat {
+        let cal = CalendarService.shared
+        let days = Set(cal.agenda.map { Calendar.current.startOfDay(for: $0.start) }).count
+        let left = CGFloat(cal.agenda.count) * 34 + CGFloat(days) * 20
+        let tasks = cal.source == .semesterplaner ? cal.tasks.count : RemindersService.shared.upcoming.count
+        let list = min(184, max(104, max(left, CGFloat(tasks) * 34) + 42))
+        let strip = cal.source == .semesterplaner && Opt.on(Opt.agendaPomodoroBar) && !IslandModel.shared.isVisible(.pomodoro)
+        return strip ? max(152, 38 + Theme.gap + list) : list
+    }
+
     private var agendaColumns: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: Theme.gap) {
             Card(padding: 9) {
                 VStack(alignment: .leading, spacing: 6) {
                     header(planner ? tr("Termine & Vorlesungen") : tr("Termine"), symbol: planner ? "graduationcap.fill" : "calendar") {
@@ -61,7 +72,9 @@ struct AgendaTabView: View {
                                     ForEach(group.events) { e in EventRow(event: e) }
                                 }
                             }
+                            .padding(.bottom, 10)
                         }
+                        .fadingBottom()
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -79,7 +92,9 @@ struct AgendaTabView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     ForEach(cal.tasks) { t in TaskRow(task: t) }
                                 }
+                                .padding(.bottom, 10)
                             }
+                            .fadingBottom()
                         }
                     } else {
                         header(tr("Erinnerungen"), symbol: "checklist") { AppInfo.activate(RemindersService.appBundle) }
@@ -109,7 +124,7 @@ struct AgendaTabView: View {
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
             }
-            .frame(width: 230)
+            .frame(maxWidth: 280)
         }
     }
 
@@ -199,8 +214,10 @@ private struct EventRow: View {
                     AnyView(CircleButton(symbol: "video.fill", tint: .green, size: 22) { NSWorkspace.shared.open(url) }
                         .help(tr("Beitreten")))
                 })
-                .overlay(alignment: .leading) {
-                    if running { Circle().fill(Color.red).frame(width: 5, height: 5).offset(x: -1) }
+                .overlay {
+                    if running {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1)
+                    }
                 }
         }
         .onTapGesture { CalendarService.openCalendarApp() }
